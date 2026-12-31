@@ -1,5 +1,6 @@
 #ifdef USE_HOST
 #include "aircard.h"
+#include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 #include "esphome/components/display/display_color_utils.h"
 #include <arpa/inet.h>
@@ -157,12 +158,13 @@ void FbDisplay::draw_pixel_at(int x, int y, Color color) {
 // ---- touch and key
 
 static std::atomic<int> finger_row{-1}, tap_row{-1};
+static std::atomic<bool> panel_slept{false};
 
 int rail_finger() { return finger_row; }
 int rail_tap() { return tap_row.exchange(-1); }
 
 /// Keeps the device for this program while it runs. swiapp reads the panel and the key as well, and answered each press
-/// of the key with a change of the backlight of its own.
+/// of the key with a change of the backlight of its own. What it still does without them: Backlight::loop().
 static void keep(int fd) {
   if (ioctl(fd, EVIOCGRAB, 1) != 0)
     ESP_LOGW(TAG, "Cannot keep the input for this program alone: %s", std::strerror(errno));
@@ -185,6 +187,8 @@ void EvdevTouch::set_raw_correction(float xx, float xy, float xc, float yx, floa
 }
 
 void EvdevTouch::update_touches() {
+  if (panel_slept.exchange(false))  // the driver does not say that a finger went up while the panel slept
+    this->down_ = false;
   KernelEvent event;
   while (read(this->fd_, &event, sizeof(event)) == static_cast<ssize_t>(sizeof(event))) {
     if (event.type == 3 && event.code == 0) {
@@ -231,15 +235,56 @@ void EvdevTouch::update_touches() {
 // ---- backlight
 
 #ifdef USE_OUTPUT
-void Backlight::write_state(float state) {
-  const int fd = open(path("AIRCARD_BACKLIGHT", "/sys/class/backlight/ili9341bl/brightness"), O_WRONLY | O_TRUNC | O_CLOEXEC);
+static const char *light_file() { return path("AIRCARD_BACKLIGHT", "/sys/class/backlight/ili9341bl/brightness"); }
+
+static bool put_number(const char *file, int value) {
+  const int fd = open(file, O_WRONLY | O_TRUNC | O_CLOEXEC);
   if (fd < 0)
-    return;
+    return false;
   char text[8];
-  const int size = std::snprintf(text, sizeof(text), "%d", static_cast<int>(std::lround(state * 255.0f)));
-  if (write(fd, text, size) != size)
-    ESP_LOGW(TAG, "Backlight write failed: %s", std::strerror(errno));
+  const int size = std::snprintf(text, sizeof(text), "%d", value);
+  const bool good = write(fd, text, size) == size;
   close(fd);
+  return good;
+}
+
+/// The number in a file, or -1.
+static int number_in(const char *file) {
+  char text[12]{};
+  const int fd = open(file, O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    return -1;
+  const ssize_t size = read(fd, text, sizeof(text) - 1);
+  close(fd);
+  return size > 0 ? std::atoi(text) : -1;
+}
+
+void Backlight::light_() {
+  if (!put_number(light_file(), this->level_))
+    ESP_LOGW(TAG, "Backlight write failed: %s", std::strerror(errno));
+}
+
+void Backlight::write_state(float state) {
+  this->level_ = static_cast<int>(std::lround(state * 255.0f));
+  this->light_();
+}
+
+/// swiapp has a screen timeout of its own: it lights the screen when it starts and when the cable goes in or out, and a
+/// minute later, as it no longer hears of keys and fingers (keep), it puts out the light and the touch panel to sleep.
+/// Both are set right again here within a twentieth of a second.
+void Backlight::loop() {
+  const uint32_t now = millis();
+  if (now - this->looked_ < 50)
+    return;
+  this->looked_ = now;
+  const char *panel = path("AIRCARD_PANEL", "/sys/bus/i2c/devices/0-0049/pwr_save");
+  if (number_in(panel) == 1) {
+    ESP_LOGI(TAG, "swiapp put the touch panel to sleep, waking it");
+    if (put_number(panel, 0))
+      panel_slept = true;
+  }
+  if (this->level_ >= 0 && number_in(light_file()) != this->level_)
+    this->light_();
 }
 #endif
 

@@ -121,6 +121,12 @@ class EvdevTouch final : public touchscreen::Touchscreen {
 class Backlight final : public Component, public output::FloatOutput {
  public:
   void write_state(float state) override;
+  void loop() override;
+
+ protected:
+  void light_();
+  int level_{-1};  // what the light should be, 0 to 255
+  uint32_t looked_{0};
 };
 
 class Led final : public Component, public output::FloatOutput {

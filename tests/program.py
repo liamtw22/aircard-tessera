@@ -191,6 +191,19 @@ async def hardware(home, modem):
         check(f'press {2 * n + 2} switches it on', await until(lambda: light() == lit, 2), light())
         await asyncio.sleep(0.5)
         check('and it stays on', light() == lit, light())
+    # AT&T's program has a screen timeout of its own. It starts when the cable goes in or out, and ends with the light out
+    # and the touch panel asleep.
+    (home / 'light').write_text('0\n')
+    (home / 'panel').write_text('1\n')
+    check("after AT&T's own screen timeout the light is back", await until(lambda: light() == lit, 1), light())
+    check('and the touch panel is awake', await until(lambda: (home / 'panel').read_text().strip() == '0', 1), (home / 'panel').read_text())
+    await press(0.15)
+    await until(lambda: light() == 0, 3)
+    await asyncio.sleep(1)  # until it has gone dark by itself
+    (home / 'light').write_text('255\n')
+    check('and it does not light a screen that is off', await until(lambda: light() == 0, 1), light())
+    await press(0.15)
+    await until(lambda: light() == lit, 2)
     await press(2.5)
     await asyncio.sleep(0.6)
     check('held for a moment it only asks', not (home / 'off').exists() and light() == lit, light())
@@ -219,7 +232,7 @@ async def main():
         for old in ('/tmp/tessera.up', '/tmp/update/offer'):
             Path(old).unlink(missing_ok=True)
         env = dict(os.environ, HOME=str(home), ESPHOME_PREFDIR=str(home / 'prefs'), AIRCARD_FB=str(frame),
-                   AIRCARD_TOUCH=str(home / 'touch'), AIRCARD_KEYS=str(home / 'keys'), AIRCARD_BACKLIGHT=str(home / 'light'),
+                   AIRCARD_TOUCH=str(home / 'touch'), AIRCARD_KEYS=str(home / 'keys'), AIRCARD_BACKLIGHT=str(home / 'light'), AIRCARD_PANEL=str(home / 'panel'),
                    AIRCARD_LED=str(modem.led), AIRCARD_MODEM=modem.port, AIRCARD_POWEROFF=f'touch {home}/off', PATH=f'{home}/bin:{os.environ["PATH"]}',
                    TESSERA_HERE=str(home), TESSERA_DIR=str(home), TESSERA_STORE=str(home / 'store'))
         runner = [os.environ['RUNNER_ARM']] if os.environ.get('RUNNER_ARM') else []

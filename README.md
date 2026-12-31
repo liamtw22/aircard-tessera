@@ -40,6 +40,8 @@ Packages from here only accept updates signed with this project's key. For your 
 
 - AT&T's `swiapp` has to stay. It is the battery's charge controller and it loads the Wi-Fi driver.
 - The first 56 points of the screen are the side rail: up to six pages that are not hidden, by their icons. Tessera has the rest, four rows of two tiles. A hidden page still opens from a tile or a card.
+- `swiapp` has a screen timeout of its own. It starts with `swiapp` and when the cable goes in or out, and a minute later the light is out and the touch panel asleep
+  (`pwr_save` of the TSC2007). `Backlight::loop()` sets both right again.
 - The power button switches the screen off and on. Held for 1.5 seconds it asks, held for 5.5 it switches the AirCard off.
 - The modem's own processor blinks the LED every five seconds. `led.cpp` puts the wanted value back within milliseconds. It writes register 0x051 of the
   power chip and no other: writing its neighbour 0x055 switched the AirCard off.
