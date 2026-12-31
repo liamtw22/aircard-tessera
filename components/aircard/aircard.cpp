@@ -3,16 +3,15 @@
 #include "esphome/core/log.h"
 #include "esphome/components/display/display_color_utils.h"
 #include <arpa/inet.h>
-#include <atomic>
-#include <chrono>
-#include <thread>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <linux/input.h>
 #include <net/if.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 namespace esphome::aircard {
@@ -63,68 +62,6 @@ int wifi_rssi() {
   if (level > 0)
     level -= 256;
   return level < 0 ? level : 0;
-}
-
-// "dx battery" prints lines such as " [BatPercentInt] - 99" and " [BatStatus] - Charging". It runs on a thread of its
-// own: at boot swiapp may not answer yet, and the screen must not wait for it. BatPercentInt is the gauge's percentage.
-// BatPercent is the one for AT&T's screen, which still says 100 when the gauge is lower.
-static std::atomic<int> bat_percent{-1}, bat_charging{-1}, bat_millivolts{0}, bat_milliamps{NO_CURRENT};
-
-static void read_battery() {
-  while (true) {
-    int percent = -1, charging = -1, millivolts = 0, milliamps = NO_CURRENT;
-    if (FILE *f = popen("timeout -t 5 dx battery 2>/dev/null", "r")) {
-      char line[160];
-      while (std::fgets(line, sizeof(line), f) != nullptr) {
-        if (const char *at = std::strstr(line, "[BatPercentInt] - "))
-          std::sscanf(at + 18, "%d", &percent);
-        else if (const char *volt = std::strstr(line, "[BatVoltage] - "))
-          std::sscanf(volt + 15, "%d", &millivolts);
-        else if (const char *amp = std::strstr(line, "[BatAvgCurr] - "))
-          std::sscanf(amp + 15, "%d", &milliamps);
-        else if (const char *state = std::strstr(line, "[BatStatus] - "))
-          charging = std::strncmp(state + 14, "Charging", 8) == 0;
-      }
-      pclose(f);
-    }
-    const bool good = percent >= 0 && percent <= 100;
-    bat_percent = good ? percent : -1;
-    bat_charging = good ? charging : -1;
-    bat_millivolts = good ? millivolts : 0;
-    bat_milliamps = good ? milliamps : NO_CURRENT;
-    std::this_thread::sleep_for(std::chrono::seconds(good ? 30 : 5));
-  }
-}
-
-static void start_battery() {
-  static bool started = false;
-  if (!started) {
-    started = true;
-    std::thread(read_battery).detach();
-  }
-}
-
-float battery_level() {
-  start_battery();
-  const int percent = bat_percent;
-  return percent < 0 ? NAN : static_cast<float>(percent);
-}
-
-int battery_charging() {
-  start_battery();
-  return bat_charging;
-}
-
-float battery_voltage() {
-  start_battery();
-  const int millivolts = bat_millivolts;
-  return millivolts <= 0 ? NAN : millivolts / 1000.0f;
-}
-
-float battery_current() {
-  start_battery();
-  const int milliamps = bat_milliamps;
-  return milliamps == NO_CURRENT ? NAN : static_cast<float>(milliamps);
 }
 
 // ---- screen
@@ -204,7 +141,14 @@ void FbDisplay::draw_pixel_at(int x, int y, Color color) {
   this->dirty_(y, y);
 }
 
-// ---- touch
+// ---- touch and key
+
+/// Keeps the device for this program while it runs. swiapp reads the panel and the key as well, and answered each press
+/// of the key with a change of the backlight of its own.
+static void keep(int fd) {
+  if (ioctl(fd, EVIOCGRAB, 1) != 0)
+    ESP_LOGW(TAG, "Cannot keep the input for this program alone: %s", std::strerror(errno));
+}
 
 #ifdef USE_TOUCHSCREEN
 void EvdevTouch::setup() {
@@ -212,7 +156,9 @@ void EvdevTouch::setup() {
   if (this->fd_ < 0) {
     ESP_LOGE(TAG, "Cannot open the touch panel: %s", std::strerror(errno));
     this->mark_failed();
+    return;
   }
+  keep(this->fd_);
 }
 
 void EvdevTouch::set_raw_correction(float xx, float xy, float xc, float yx, float yy, float yc) {
@@ -246,7 +192,7 @@ void EvdevTouch::update_touches() {
 
 #ifdef USE_OUTPUT
 void Backlight::write_state(float state) {
-  const int fd = open(path("AIRCARD_BACKLIGHT", "/sys/class/backlight/ili9341bl/brightness"), O_WRONLY | O_CLOEXEC);
+  const int fd = open(path("AIRCARD_BACKLIGHT", "/sys/class/backlight/ili9341bl/brightness"), O_WRONLY | O_TRUNC | O_CLOEXEC);
   if (fd < 0)
     return;
   char text[8];
@@ -257,14 +203,14 @@ void Backlight::write_state(float state) {
 }
 #endif
 
-// ---- power key
-
 #ifdef USE_BINARY_SENSOR
 void PowerKey::setup() {
   this->fd_ = open(path("AIRCARD_KEYS", "/dev/input/event0"), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
   this->publish_initial_state(false);
   if (this->fd_ < 0)
     this->mark_failed();
+  else
+    keep(this->fd_);
 }
 
 void PowerKey::loop() {

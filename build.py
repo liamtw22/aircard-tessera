@@ -46,13 +46,107 @@ output:
   - platform: aircard
     id: gpio_backlight_pwm
     min_power: 0%
+  - platform: aircard
+    type: led
+    id: led_sink
+
+light:
+  - platform: monochromatic
+    name: "LED"
+    icon: mdi:led-on
+    output: led_sink
+    restore_mode: RESTORE_DEFAULT_OFF
+    gamma_correct: 1.0
+    default_transition_length: 0s
+    effects:
+      - strobe:
+          name: Blink
+          colors:
+            - state: true
+              duration: 500ms
+            - state: false
+              duration: 1500ms
+      - pulse:
+          name: Breathe
+          transition_length: 1500ms
+          update_interval: 1500ms
+
+globals:
+  - id: switching_off
+    type: bool
+    initial_value: "false"
+
+script:
+  # The button held: a warning after a second and a half, off after four.
+  - id: button_held
+    mode: restart
+    then:
+      - delay: 1500ms
+      - globals.set: {id: switching_off, value: "true"}
+      - script.execute:
+          id: alert_show
+          title: "Switch off?"
+          subtitle: "Keep holding. Let go to stay on."
+          icon: "power"
+          color: "red"
+          button_text: ""
+          button_color: ""
+          button2_text: ""
+          button2_color: ""
+          timeout: 20
+          flash: false
+      - delay: 2500ms
+      - script.execute:
+          id: alert_show
+          title: "Switching off"
+          subtitle: "Hold the button to start again."
+          icon: "power"
+          color: "red"
+          button_text: ""
+          button_color: ""
+          button2_text: ""
+          button2_color: ""
+          timeout: 0
+          flash: false
+      - delay: 1500ms
+      - lambda: 'esphome::aircard::power_off();'
 
 binary_sensor:
   - platform: aircard
     id: board_button
     name: "Button"
     on_press:
-      - script.execute: standby_key
+      - script.execute: button_held
+    on_release:
+      - if:
+          condition:
+            script.is_running: button_held
+          then:
+            - script.stop: button_held
+            - if:
+                condition:
+                  lambda: 'return id(switching_off);'
+                then:
+                  - globals.set: {id: switching_off, value: "false"}
+                  - script.execute: {id: alert_dismiss, reason: "remote"}
+                else:
+                  - script.execute: standby_key
+  - platform: template
+    name: "Plugged in"
+    device_class: plug
+    entity_category: diagnostic
+    lambda: |-
+      const std::string from = esphome::aircard::power_source();
+      if (from.empty()) return {};
+      return from != "Battery";
+  - platform: template
+    name: "Battery problem"
+    device_class: problem
+    entity_category: diagnostic
+    lambda: |-
+      const int problem = esphome::aircard::battery_problem();
+      if (problem < 0) return {};
+      return problem == 1;
   - platform: template
     name: "Charging"
     device_class: battery_charging
@@ -61,6 +155,22 @@ binary_sensor:
       const int charging = esphome::aircard::battery_charging();
       if (charging < 0) return {};
       return charging == 1;
+
+switch:
+  # The modem's radio (AT+CFUN), which looks for a network all day without a SIM card too. Wi-Fi is not part of it.
+  - platform: template
+    name: "Mobile radio"
+    icon: mdi:radio-tower
+    entity_category: config
+    restore_mode: RESTORE_DEFAULT_ON
+    lambda: |-
+      const int radio = esphome::aircard::mobile_radio();
+      if (radio < 0) return {};
+      return radio == 1;
+    turn_on_action:
+      - lambda: 'esphome::aircard::mobile_radio(true);'
+    turn_off_action:
+      - lambda: 'esphome::aircard::mobile_radio(false);'
 
 update:
   - platform: aircard
@@ -95,7 +205,7 @@ sensor:
     accuracy_decimals: 2
     entity_category: diagnostic
     update_interval: 60s
-    lambda: 'return esphome::aircard::battery_voltage();'
+    lambda: 'return esphome::aircard::number("BatVoltage") / 1000.0f;'
   - platform: template
     name: "Battery current"
     device_class: current
@@ -104,8 +214,66 @@ sensor:
     accuracy_decimals: 0
     entity_category: diagnostic
     update_interval: 60s
-    lambda: 'return esphome::aircard::battery_current();'
+    lambda: 'return esphome::aircard::number("BatAvgCurr");'
+@TEMPERATURES@  - platform: template
+    name: "Wi-Fi signal"
+    device_class: signal_strength
+    state_class: measurement
+    unit_of_measurement: "dBm"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    update_interval: 60s
+    lambda: |-
+      const int rssi = esphome::aircard::wifi_rssi();
+      return rssi < 0 ? static_cast<float>(rssi) : NAN;
+  - platform: template
+    name: "Mobile signal"
+    device_class: signal_strength
+    state_class: measurement
+    unit_of_measurement: "dBm"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    disabled_by_default: true
+    update_interval: 60s
+    lambda: 'return esphome::aircard::mobile_radio() == 1 ? esphome::aircard::number("LteSignalRsrp") : NAN;'
+  - platform: template
+    name: "Free memory"
+    device_class: data_size
+    state_class: measurement
+    unit_of_measurement: "MB"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    disabled_by_default: true
+    update_interval: 60s
+    lambda: 'return esphome::aircard::free_memory();'
+
+text_sensor:
+@TEXTS@'''
+TEMPERATURE = '''  - platform: template
+    name: "%s"
+    device_class: temperature
+    state_class: measurement
+    unit_of_measurement: "°C"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    update_interval: 60s
+    lambda: 'return esphome::aircard::number("%s");'
 '''
+TEXT = '''  - platform: template
+    name: "%s"
+    icon: mdi:%s
+    entity_category: diagnostic
+    disabled_by_default: %s
+    update_interval: 15s
+    lambda: |-
+      const std::string text = esphome::aircard::%s;
+      if (text.empty()) return {};
+      return text;
+'''
+HARDWARE = HARDWARE.replace('@TEMPERATURES@', ''.join(TEMPERATURE % pair for pair in (
+    ('Battery temperature', 'BatTemp'), ('Device temperature', 'DeviceTemperature')))).replace('@TEXTS@', ''.join(TEXT % row for row in (
+        ('Power source', 'power-plug', 'false', 'power_source()'), ('Restart reason', 'restart-alert', 'false', 'restart_reason()'),
+        ('SIM card', 'sim', 'true', 'sim_card()'), ('Mobile service', 'signal-cellular-outline', 'true', 'reading("NwService")'))))
 
 
 def swap(text, old, new):
@@ -129,6 +297,18 @@ def host_core(tree):
         text = swap(text, card + '1\n', card + '0\n')
     text = swap(text, 'id(my_display).set_headless(true);', 'esphome::aircard::fill_link(wifi_status::host_link);')
     return swap(text, "'return {\"127.0.0.1\"};'", "'return esphome::aircard::ip_address();'")
+
+
+def dark_by_hand(parts):
+    """The button, Home Assistant's Sleep and the home key held switch the light off altogether. Only the standby that
+    comes by itself keeps the dimmed light of the settings."""
+    old = 'inline int standby_level() { return room_light::standby(minute_of_day()); }'
+    for name, was, now in (('runtime_tiles.h', '#pragma once\n', '#pragma once\n#include "screen_standby.h"\n'),
+                           ('screen_state_lvgl.h', old, old.replace('return ', 'return screen_standby::the().by_hand() ? 0 : '))):
+        file = parts / name
+        text = swap(file.read_text(), was, now)
+        file.unlink()  # a link to Tessera's own file, which stays as it is
+        file.write_text(text)
 
 
 host.host_common, host.host_core = host_common, host_core
@@ -179,6 +359,7 @@ item = host.Variant('aircard770s', 'cyd', 'aircard770s.yaml', '', 6053)
 build = AirCard(item, tree=TREE, work=WORK, esphome=(str(BASE / 'venv/bin/esphome'),))
 WORK.mkdir(exist_ok=True)
 build.components()
+dark_by_hand(WORK / 'components' / 'smart_display')
 if '--stock-look' not in sys.argv:
     material.look(WORK / 'components' / 'smart_display')
 config = build.config()

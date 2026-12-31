@@ -3,15 +3,20 @@
     program.py PROGRAM VERSION OUT_FOLDER       RUNNER_ARM=qemu-arm-static for the AirCard's own program
 
 A frame buffer, a touch panel, keys and a light are plain files. The update script is a stand-in that offers a newer
-version, so the whole path from the update in Home Assistant to the script is tried as well."""
+version, so the whole path from the update in Home Assistant to the script is tried as well. So are swiapp's data (dx),
+the modem's command line and the power chip's LED register, which the modem overwrites every 5 seconds."""
 import asyncio
 import json
 import os
 from pathlib import Path
+import pty
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import tty
 
 HERE = Path(__file__).resolve().parent
 PROGRAM, VERSION, OUT = Path(sys.argv[1]).resolve(), sys.argv[2], Path(sys.argv[3]).resolve()
@@ -34,6 +39,14 @@ check) sleep 1; mkdir -p /tmp/update; printf '%s 0 1000 file\\nWhat is new\\n' N
 install) sleep 2; echo "The download failed: Test"; exit 1 ;;
 esac
 '''
+DX = """case $1 in
+battery) printf ' [BatStatus] - Charging\\n [BatFault] - NoErrors\\n [BatAvgCurr] - 120\\n [BatChgSrc] - USB\\n [BatState] - Normal\\n [BatPercent] - 100\\n [BatTemp] - 23\\n [BatTempState] - Normal\\n [BatVoltage] - 4100\\n [BatPercentInt] - 87\\n' ;;
+board) printf ' [UsbChgType] - Wall\\n [Adc] - 0\\n' ;;
+wwan) printf ' [NwService] - Limited\\n [LteSignalRsrp] - -101\\n [Connect] - \\n' ;;
+general.DeviceTemperature) echo 24 ;;
+esac
+"""
+FAKES = {'dx': DX, 'timeout': 'shift 2; exec "$@"\n', 'dmesg': 'echo "[    0.09] pm8018_probe: PMIC Restart Reason: Triggered from KPD (power key press)"\n'}
 passed = []
 
 
@@ -74,6 +87,121 @@ async def updates():
     await client.disconnect()
 
 
+class Modem:
+    """Answers commands on a terminal, and blinks the LED as the real one does."""
+    def __init__(self, home):
+        self.led, self.radio, self.asked = home / 'led', '1', []
+        self.led.mkdir()
+        (self.led / 'addr').write_text('0x000\n')
+        (self.led / 'data').write_text('0xbc\n')
+        self.near, far = pty.openpty()
+        tty.setraw(far)
+        self.port = os.ttyname(far)
+        self.run = True
+        # A process of its own: beside everything else in this one it measured its own delays.
+        self.log = home / 'blinks'
+        self.log.write_text('')
+        self.blink = subprocess.Popen([sys.executable, str(HERE / 'blink.py'), str(self.led / 'data'), str(self.log)])
+        threading.Thread(target=self.answer, daemon=True).start()
+
+    def answer(self):
+        line = b''
+        while self.run:
+            line += os.read(self.near, 64)
+            while b'\r' in line:
+                command, line = line.split(b'\r', 1)
+                command = command.decode()
+                self.asked.append(command)
+                if command.startswith('AT+CFUN='):
+                    self.radio = command[8:]
+                says = {'AT+CFUN?': f'+CFUN: {self.radio}\r\n\r\nOK', 'AT+CPIN?': '+CME ERROR: SIM not inserted'}.get(command, 'OK')
+                os.write(self.near, f'{command}\r\r\n{says}\r\n'.encode())
+
+    def stood(self):
+        return [(int(i), float(t)) for i, t in (line.split() for line in self.log.read_text().splitlines())]
+
+    def value(self):
+        try:
+            return int((self.led / 'data').read_text() or '-1', 16)
+        except ValueError:  # between the emptying and the writing of a file, which a register does not have
+            return -1
+
+
+async def hardware(home, modem):
+    client = APIClient('127.0.0.1', 6053, None)
+    await client.connect(login=True)
+    entities, _ = await client.list_entities_services()
+    names, states = {e.name: e for e in entities}, {}
+    client.subscribe_states(lambda s: states.__setitem__(s.key, s))
+
+    async def until(test, seconds):
+        for _ in range(int(seconds * 20)):
+            try:
+                if test():
+                    return True
+            except KeyError:
+                pass
+            await asyncio.sleep(0.05)
+        return False
+
+    def state(name):
+        s = states[names[name].key]
+        return None if getattr(s, 'missing_state', False) else s.state
+    for name, wanted in {'Battery': 87, 'Battery voltage': 4.1, 'Battery current': 120, 'Battery temperature': 23, 'Device temperature': 24,
+                         'Charging': True, 'Plugged in': True, 'Battery problem': False, 'Power source': 'Charger',
+                         'Restart reason': 'Power button', 'SIM card': 'No card', 'Mobile service': 'Limited', 'Mobile signal': -101,
+                         'Mobile radio': True}.items():
+        good = await until(lambda: abs(state(name) - wanted) < 0.01 if isinstance(wanted, float) else state(name) == wanted, 65)
+        check(f'{name} is {wanted}', good, states.get(names[name].key) if name in names else 'no such entity')
+    client.switch_command(names['Mobile radio'].key, False)
+    check('the mobile radio goes off', await until(lambda: state('Mobile radio') is False and 'AT+CFUN=4' in modem.asked, 8), modem.asked[-4:])
+
+    led = names['LED'].key
+    client.light_command(led, state=True, brightness=0.5)
+    check('the LED lights at half strength', await until(lambda: modem.value() == 0xAD, 1), hex(modem.value()))
+    start = len(modem.stood())
+    await until(lambda: len(modem.stood()) >= start + 21, 38)
+    late = [sorted(t for i, t in modem.stood()[start + 3:] if i == n) for n in range(3)]
+    # Each of the modem's three writes by itself. A busy computer delays single ones; unanswered they stand for 500 ms.
+    # On the AirCard 26 writes in a row stood for 0.4 to 2.6 ms. A computer that runs this test beside others is late now and
+    # then; one that does not know the modem's rhythm is about 65 ms late every time.
+    check('and stays so while the modem blinks', all(t and t[(len(t) - 1) // 2] <= 40 and t[-1] <= 200 for t in late), late)
+    client.light_command(led, state=False)
+    check('it goes off', await until(lambda: modem.value() == 0xA0, 1), hex(modem.value()))
+    named = {(modem.led / 'addr').read_text().strip() for _ in range(200)} - {''}  # empty while the program writes it
+    check('no other register was named', named == {'0x051'}, named)
+
+    light = lambda: int((home / 'light').read_text() or '-1')
+
+    def key(down):
+        with open(home / 'keys', 'ab') as f:
+            f.write(struct.pack('=IIHHi' if preview.ARM else 'LLHHi', 0, 0, 1, 116, int(down)))
+
+    async def press(seconds):
+        key(True)
+        await asyncio.sleep(seconds)
+        key(False)
+    lit = light()
+    for n in range(3):
+        await press(0.15)
+        check(f'press {2 * n + 1} switches the screen off', await until(lambda: light() == 0, 3), light())
+        await asyncio.sleep(0.5)
+        check('and it stays off', light() == 0, light())
+        await press(0.15)
+        check(f'press {2 * n + 2} switches it on', await until(lambda: light() == lit, 2), light())
+        await asyncio.sleep(0.5)
+        check('and it stays on', light() == lit, light())
+    await press(2.5)
+    await asyncio.sleep(0.6)
+    check('held for a moment it only asks', not (home / 'off').exists() and light() == lit, light())
+    await press(0.15)
+    check('a click after that still works', await until(lambda: light() == 0, 3), light())
+    key(True)
+    check('held it switches the AirCard off', await until(lambda: (home / 'off').exists(), 8))
+    key(False)
+    await client.disconnect()
+
+
 async def main():
     with tempfile.TemporaryDirectory() as home:
         home = Path(home)
@@ -82,10 +210,16 @@ async def main():
         for name in ('touch', 'keys', 'light'):
             (home / name).write_bytes(b'')
         (home / 'update.sh').write_text(SCRIPT.replace('NEWER', NEWER))
+        (home / 'bin').mkdir()
+        for name, script in FAKES.items():
+            (home / 'bin' / name).write_text('#!/bin/sh\n' + script)
+            (home / 'bin' / name).chmod(0o755)
+        modem = Modem(home)
         for old in ('/tmp/tessera.up', '/tmp/update/offer'):
             Path(old).unlink(missing_ok=True)
         env = dict(os.environ, HOME=str(home), ESPHOME_PREFDIR=str(home / 'prefs'), AIRCARD_FB=str(frame),
                    AIRCARD_TOUCH=str(home / 'touch'), AIRCARD_KEYS=str(home / 'keys'), AIRCARD_BACKLIGHT=str(home / 'light'),
+                   AIRCARD_LED=str(modem.led), AIRCARD_MODEM=modem.port, AIRCARD_POWEROFF=f'touch {home}/off', PATH=f'{home}/bin:{os.environ["PATH"]}',
                    TESSERA_HERE=str(home), TESSERA_DIR=str(home), TESSERA_STORE=str(home / 'store'))
         runner = [os.environ['RUNNER_ARM']] if os.environ.get('RUNNER_ARM') else []
         preview.ARM = bool(runner)
@@ -99,8 +233,11 @@ async def main():
                 check('two pages are drawn', len(pages) == 2 and min(colors) > 20, colors)
                 check('and they differ', len(pages) == 2 and pages[0].tobytes() != pages[1].tobytes())
                 await updates()
+                await hardware(home, modem)
                 check('it still runs', run.poll() is None, run.poll())
             finally:
+                modem.run = False
+                modem.blink.kill()
                 run.terminate()
                 try:
                     run.wait(5)

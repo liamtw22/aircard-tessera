@@ -19,7 +19,7 @@ The start scripts, which decide all this, never change over Wi-Fi.
 
 | Part | File |
 |---|---|
-| Screen, touch, backlight, power key, battery, updates | `components/aircard/` |
+| Screen, touch, backlight, power key, LED, battery, mobile radio, updates | `components/aircard/` |
 | Board for Tessera | `board/aircard770s.yaml` |
 | Look (Material 3 colors, no outlines) | `material.py`; `build.py --stock-look` leaves it out |
 | Start, Wi-Fi and update scripts on the AirCard | `device/` |
@@ -38,6 +38,9 @@ Packages from here only accept updates signed with this project's key. For your 
 ## Good to know
 
 - AT&T's `swiapp` has to stay. It is the battery's charge controller and it loads the Wi-Fi driver.
+- The power button switches the screen off and on. Held for 1.5 seconds it asks, held for 5.5 it switches the AirCard off.
+- The modem's own processor blinks the LED every five seconds. `led.cpp` puts the wanted value back within milliseconds. It writes register 0x051 of the
+  power chip and no other: writing its neighbour 0x055 switched the AirCard off.
 - The bootloader's sections `mibib`, `sbl2` and `aboot` must never be touched. Everything else can be repaired over USB with fastboot.
 - The clock is wrong until Home Assistant connects, so updates are only found after that.
 

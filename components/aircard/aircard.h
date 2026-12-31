@@ -1,6 +1,6 @@
 #pragma once
 // AirCard 770S hardware for ESPHome's host platform. Paths can be moved with the environment (AIRCARD_FB,
-// AIRCARD_TOUCH, AIRCARD_KEYS, AIRCARD_BACKLIGHT), so the program can also run against plain files.
+// AIRCARD_TOUCH, AIRCARD_KEYS, AIRCARD_BACKLIGHT, AIRCARD_LED, AIRCARD_MODEM), so the program can also run against plain files.
 #ifdef USE_HOST
 #include "esphome/core/component.h"
 #include "esphome/core/defines.h"
@@ -26,13 +26,22 @@ std::string ip_address();
 /// The Wi-Fi signal in dBm from the driver, or 0 (Tessera's "no reading") while not joined to a network.
 int wifi_rssi();
 
-/// The battery as swiapp, the charge controller, reports it. NAN and -1 until the first reading and when it stops
-/// answering, so nothing shows an old or invented number.
+/// What swiapp, the charge controller, and the modem report. "", NAN and -1 until the first reading and when they stop
+/// answering, so nothing shows an old or invented value.
+std::string reading(const char *name);
+float number(const char *name);
 float battery_level();
 int battery_charging();
-float battery_voltage();  // volts
-float battery_current();  // milliamps, averaged by the gauge
-static constexpr int NO_CURRENT = -1000000;
+int battery_problem();
+std::string power_source();
+std::string sim_card();
+int mobile_radio();
+void mobile_radio(bool on);
+/// Why the AirCard started this time.
+std::string restart_reason();
+/// Megabytes, with what Linux gives back when a program asks.
+float free_memory();
+void power_off();
 
 /// The same in Tessera's battery_status::host_reading, which holds a made-up 76% otherwise.
 template<typename Reading> void fill_battery(Reading &reading) {
@@ -98,6 +107,12 @@ class EvdevTouch final : public touchscreen::Touchscreen {
 #ifdef USE_OUTPUT
 class Backlight final : public Component, public output::FloatOutput {
  public:
+  void write_state(float state) override;
+};
+
+class Led final : public Component, public output::FloatOutput {
+ public:
+  void setup() override;
   void write_state(float state) override;
 };
 #endif
