@@ -1,0 +1,16 @@
+#!/bin/sh
+case "$1" in
+  deconfig) ifconfig $interface 0.0.0.0 ;;
+  bound|renew) ifconfig $interface $ip netmask $subnet
+    while route del default 2>/dev/null; do :; done
+    for d in $dns; do echo "nameserver $d"; done > /tmp/resolv.new && [ -s /tmp/resolv.new ] && cat /tmp/resolv.new > /etc/resolv.conf
+    for r in $router; do
+      route add default gw $r dev $interface
+      # The mobile link claims 192.168.1.0/24, and swiapp keeps its address there. Two halves are more specific, so
+      # computers on a home network with those addresses are still answered over Wi-Fi.
+      case "$ip" in 192.168.1.*) ;; *)
+        for half in 0 128; do route add -net 192.168.1.$half netmask 255.255.255.128 gw $r dev $interface 2>/dev/null; done
+      esac
+      break
+    done ;;
+esac

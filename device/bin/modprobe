@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stands in front of the real modprobe for AT&T's swiapp alone (swi-hook.sh sets the PATH). swiapp loads the Wi-Fi
+# driver as an access point; this loads it as a client, so the AirCard can join a network. All else passes through.
+case "$1" in
+  ar6000)
+    echo "$(cat /proc/uptime) asked: $*" >> /tmp/modprobe.log
+    /sbin/modprobe ar6000 refClock=26000000 targetconf=router devmode=sta
+    R=$?; echo "$(cat /proc/uptime) client mode: $R" >> /tmp/modprobe.log; exit $R ;;
+esac
+exec /sbin/modprobe "$@"

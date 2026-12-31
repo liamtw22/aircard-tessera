@@ -1,0 +1,28 @@
+# AirCard 770S as a Tessera board: ILI9341 320x240 wired lying down, TSC2007 resistive touch, one power key.
+# Its hardware is ../components/aircard; build.py puts it in where Tessera's host build uses SDL.
+packages:
+  look: !include ../looks/compact.yaml
+  touch: !include ../features/resistive-touch.yaml
+  backlight: !include ../features/backlight.yaml
+  self_test: !include ../features/self-test.yaml
+
+substitutions:
+  BOARD_ID: "aircard770s"
+  DEVICE_NAME: "aircard"
+  DEVICE_FRIENDLY_NAME: "AirCard"
+  BEDSIDE_OWN_DIGITS: "0"
+  PANEL_W: "320"
+  PANEL_H: "240"
+  DISPLAY_DPI: "143"
+  ROTATION_LANDSCAPE: "0"
+  TOUCH_MIRROR_X: "false"
+  GRID_COLS: "2"
+  GRID_ROWS: "3"
+  GRID_COLS_PORTRAIT: "1"
+  GRID_ROWS_PORTRAIT: "4"
+  LVGL_BUFFER_SIZE: "25%"
+  # The range the AirCard's own software gives the touch driver (/sys/module/tsc2007/parameters).
+  TOUCH_CAL_X_MIN: "294"
+  TOUCH_CAL_X_MAX: "3901"
+  TOUCH_CAL_Y_MIN: "471"
+  TOUCH_CAL_Y_MAX: "3850"
