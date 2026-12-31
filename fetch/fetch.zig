@@ -37,10 +37,13 @@ fn unbase64(out: []u8, text: []const u8) !void {
     try d.decode(out, t);
 }
 
-/// Writes to a file and stops at a limit, so a wrong answer cannot fill the storage.
+/// Writes to a file up to a limit, so a wrong answer cannot fill the storage. What comes after that is thrown away, up to
+/// 2 MB, so that an error page that is too long still ends with the server's status and not with a failed write.
 const Out = struct {
     file: *anyopaque,
     left: usize,
+    spare: usize = 2 << 20,
+    over: bool = false,
     w: std.Io.Writer,
     fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
         const o: *Out = @alignCast(@fieldParentPtr("w", w));
@@ -58,7 +61,13 @@ const Out = struct {
         return n;
     }
     fn put(o: *Out, d: []const u8) std.Io.Writer.Error!void {
-        if (d.len > o.left) return error.WriteFailed;
+        if (d.len > o.left) {
+            if (d.len > o.spare) return error.WriteFailed;
+            o.spare -= d.len;
+            o.left = 0;
+            o.over = true;
+            return;
+        }
         o.left -= d.len;
         if (c.fwrite(d.ptr, 1, d.len, o.file) != d.len or c.fflush(o.file) != 0) return error.WriteFailed;
     }
@@ -101,6 +110,7 @@ fn get(url: []const u8, path: [*:0]const u8, max: usize, ca: [*:0]const u8) !voi
         std.debug.print("the server answered {d}\n", .{@intFromEnum(r.status)});
         std.process.exit(3);
     }
+    if (out.over) return error.TooLarge;
 }
 
 fn verify(key: []const u8, path: [*:0]const u8, sig: [*:0]const u8) !void {

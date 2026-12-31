@@ -5,7 +5,9 @@ set -u; R=$(cd "$(dirname "$0")/.." && pwd); FETCH=$(realpath "$1"); CA=$(realpa
 SH=dash; mkdir $W/bin $W/web; BAD=$W/bad; : > $BAD
 for c in killall route sync mount; do printf '#!/bin/sh\nexit 1\n' > $W/bin/$c; done; chmod +x $W/bin/*; export PATH=$W/bin:$PATH
 openssl genpkey -algorithm ed25519 -out $W/key 2>/dev/null; openssl pkey -in $W/key -pubout -out $W/pub; openssl genpkey -algorithm ed25519 -out $W/key2 2>/dev/null; openssl pkey -in $W/key2 -pubout -out $W/pub2
-PORT=$((20000 + RANDOM % 20000)); ( cd $W/web; exec python3 -m http.server $PORT --bind 127.0.0.1 >/dev/null 2>&1 ) & WEB=$!
+PORT=$((20000 + RANDOM % 20000)); ( cd $W/web; exec python3 -c 'import http.server as h, sys
+h.SimpleHTTPRequestHandler.error_message_format = "x" * 200000  # GitHub has long error pages too
+h.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), h.SimpleHTTPRequestHandler).serve_forever()' $PORT >/dev/null 2>&1 ) & WEB=$!
 echo small > $W/small
 GOOD='touch TMP/tessera.up; exec sleep 30'
 prog() { printf '#!/bin/sh\necho "ran %s" >> %s/ran\n%s\n' "$2" "$3" "${1//TMP/$3\/tmp}"; }
@@ -13,6 +15,7 @@ pub() { mkdir -p $W/web/$1; prog "$3" "$2" $W/PLACE > $W/$1.prog; bash $R/pack.s
   SIGN_KEY=$(cat $W/${4:-key}) bash $R/scripts/sign.sh $W/web/$1/latest $W/${5:-pub} > /dev/null; }
 pub good 26123102 "$GOOD"; pub crash 26123102 "exit 1"; pub mute 26123102 "exec sleep 30"; pub old 26123001 "$GOOD"; pub forged 26123102 "$GOOD" key2 pub2
 cp -r $W/web/good $W/web/cut; truncate -s -100 $W/web/cut/*.tgz; cp -r $W/web/good $W/web/changed; printf x | dd of=$(ls $W/web/changed/*.tgz) bs=1 seek=500 conv=notrunc 2>/dev/null; mkdir $W/web/empty
+cp -r $W/web/good $W/web/long; head -c 9000 /dev/zero >> $W/web/long/latest
 new() { D=$W/$1; mkdir -p $D/tmp $D/t $D/s; touch $D/t/on; cp $FETCH $D/t/fetch; cp $CA $D/t/ca.pem; echo 26123101 > $D/t/version
   printf 'URL=http://127.0.0.1:%s/%s\nKEY=%s\n' $PORT ${2:-good} "$(openssl pkey -pubin -in $W/pub -outform DER | tail -c 32 | base64 -w 0)" > $D/t/update.conf
   for f in boot.sh update.sh; do sed "s#/tmp/#$D/tmp/#g; s#sleep 2\$#sleep 0.1#" $R/device/$f > $D/t/$f; done; prog "$GOOD" base $D > $D/t/tessera; chmod +x $D/t/tessera; }
@@ -38,8 +41,9 @@ sleep 1
 ( new u3 forged; is "refuses another key" "$(upd install)" "The notice is not signed with the right key"; is "and stores nothing" "$(ls $D/s)" "" ) &
 ( new u4 cut; is "refuses a short download" "$(upd install)" "The download does not match its checksum"; is "and leaves nothing behind" "$(ls $D/s)$(s next)" "" ) &
 ( new u5 changed; is "refuses a changed download" "$(upd install)" "The download does not match its checksum" ) &
-( new u6 empty; is "says when nothing is there" "$(upd check | cut -c1-24)" "Cannot reach the updates" ) &
+( new u6 empty; is "says when nothing is there" "$(upd check)" "Cannot reach the updates: the server answered 404" ) &
+( new u8 long; is "refuses a notice that is too long" "$(upd check)$(ls $D/tmp/update/offer 2>/dev/null)" "Cannot reach the updates: TooLarge" ) &
 ( new u7; slot a 26123101 "$GOOD"; echo a > $D/t/slot; HERE=$D/s/a; is "installs to the copy that is not running" "$(upd install)" "Version 26123102 is stored, restarting"; is "and asks for a trial" "$(s next) $(cat $D/s/b/version) $(cat $D/s/a/version)" "b 26123102 26123101" ) &
 ( new PLACE; boot 14 & sleep 3; HERE=; upd install > /dev/null; sleep 5; is "the whole way: installed, tried, kept" "$(s slot) $(cat $D/s/a/version)$(s trying)" "a 26123102"; wait ) &
-wait %2 %3 %4 %5 %6 %7 %8 %9 %10 %11 %12 %13 %14 %15 %16 %17 %18 %19 %20 2>/dev/null
+wait %2 %3 %4 %5 %6 %7 %8 %9 %10 %11 %12 %13 %14 %15 %16 %17 %18 %19 %20 %21 2>/dev/null
 [ -s $BAD ] && { echo "$(wc -l < $BAD) wrong"; exit 1; }; echo "all right"
