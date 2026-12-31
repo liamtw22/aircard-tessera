@@ -23,11 +23,12 @@ N=$(cat $T/starts 2>/dev/null); case "$N" in ''|*[!0-9]*) N=0 ;; esac
 WHY="nothing is installed"; [ -n "$COPIES" ] || off "$WHY"; use
 WHY="the last $N starts never got through a minute"; n=$N; while [ $n -ge 3 ]; do drop; n=$((n - 3)); done
 keep starts $((N + 1))
-# swiapp starts the hotspot's address server about 33 s after power-on, even with the hotspot off: stop it then.
-( n=0; while [ $n -lt 24 ]; do sleep 5; killall dnsmasq 2>/dev/null && say "stopped the hotspot's address server"
+# swiapp starts the hotspot's address server about 33 s after power-on, even with the hotspot off: stop it then. swiapp can
+# also start again much later, so this never stops looking; only the first two minutes are watched closely.
+( n=0; while [ -d $T ]; do if [ $n -lt 24 ]; then sleep 5; n=$((n + 1)); else sleep 30; fi
+  killall dnsmasq 2>/dev/null && say "stopped the hotspot's address server"
   # The mobile link comes up after Wi-Fi with a default route of its own. Tessera needs Wi-Fi only.
-  route del default dev rmnet0 2>/dev/null && say "removed the mobile link's default route"
-  n=$((n + 1)); done ) &
+  route del default dev rmnet0 2>/dev/null && say "removed the mobile link's default route"; done ) > /dev/null 2>&1 &
 # Wi-Fi, once swiapp has loaded its driver. Does not hold up the screen.
 ( sleep 12; [ -r $T/wifi.conf ] && sh $T/net.sh keep ) > /tmp/net.log 2>&1 &
 # Watches one run: a trial is kept once it is up, and ended if it is not; any other run only has to last a minute.

@@ -3,7 +3,8 @@
     python splash.py BLOCK.raw PICTURE.png OUT.raw      BLOCK.raw: `nandraw read /dev/mtd1 7 1`, the block as it is now
 
 The start code (SBL2) draws picture 0, 265 x 63 points, in the middle of a white screen before Linux starts. The block has a
-header of 0x190 bytes, an 84-byte table, three RGB565 pictures and unused bytes. Only the points of picture 0 and the checksum
+header of 0x190 bytes, an 84-byte table, three pictures of 16-bit points
+(blue in the top 5 bits, then 6 bits green, then 5 bits red) and unused bytes. Only the points of picture 0 and the checksum
 of the pictures (0x118) change; everything else stays byte for byte."""
 import binascii
 import pathlib
@@ -45,7 +46,7 @@ def points(image):
     image = image.convert('RGB')
     if image.size != (W, H):
         raise SystemExit(f'the picture must be {W} x {H} points, not {image.size}')
-    return b''.join(struct.pack('<H', (r >> 3) << 11 | (g >> 2) << 5 | b >> 3) for r, g, b in (image.get_flattened_data() if hasattr(image, 'get_flattened_data') else image.getdata()))
+    return b''.join(struct.pack('<H', (b >> 3) << 11 | (g >> 2) << 5 | r >> 3) for r, g, b in (image.get_flattened_data() if hasattr(image, 'get_flattened_data') else image.getdata()))
 
 
 def main():
