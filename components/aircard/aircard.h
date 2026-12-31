@@ -58,6 +58,10 @@ template<typename Link> void fill_link(Link &link) {
   link.connected = link.joined && !ip_address().empty();
 }
 
+/// The finger on the side rail: the row it is on now, or -1; and the row where one was lifted since the last question.
+int rail_finger();
+int rail_tap();
+
 /// The kernel's input_event as a 32-bit Linux 3.0 writes it. musl's own struct has 64-bit time and would not match.
 struct KernelEvent {
   unsigned long sec, usec;
@@ -66,8 +70,16 @@ struct KernelEvent {
 };
 
 /// RGB565 framebuffer. Rows LVGL touched are written once per main loop, as each write goes out to the panel.
+///
+/// Tessera gets the glass without a strip at the left, which belongs to the side rail (rail.h). `turned`: the AirCard
+/// hangs upside down, so the strip is at the other end of the rows.
 class FbDisplay final : public display::Display {
  public:
+  static constexpr int RAIL = 56;
+  void turn(bool turned) { this->turned_ = turned; }
+  bool turned() const { return this->turned_; }
+  /// A pixel of the rail, seen the way the AirCard hangs.
+  void put_pixel(int x, int y, Color color);
   display::DisplayType get_display_type() override { return display::DISPLAY_TYPE_COLOR; }
   float get_setup_priority() const override { return setup_priority::HARDWARE; }
   void setup() override;
@@ -79,11 +91,12 @@ class FbDisplay final : public display::Display {
  protected:
   void draw_pixels_internal(int x_start, int y_start, int w, int h, const uint8_t *ptr, display::ColorBitness bitness,
                             bool big_endian, int x_offset, int y_offset, int x_pad) override;
-  int get_width_internal() override { return WIDTH; }
+  int get_width_internal() override { return WIDTH - RAIL; }
   int get_height_internal() override { return HEIGHT; }
   void dirty_(int top, int bottom);
   uint16_t pixels_[HEIGHT][WIDTH]{};
   int top_{HEIGHT}, bottom_{-1}, fd_{-1};
+  bool turned_{false};
 };
 
 #ifdef USE_TOUCHSCREEN
@@ -99,7 +112,7 @@ class EvdevTouch final : public touchscreen::Touchscreen {
  protected:
   int fd_{-1};
   int16_t x_{0}, y_{0};
-  bool down_{false}, tapped_{false};
+  bool down_{false}, tapped_{false}, on_rail_{false}, landed_{false};
   float c_[6]{1, 0, 0, 0, 1, 0};
 };
 #endif

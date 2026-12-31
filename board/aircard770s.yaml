@@ -11,18 +11,26 @@ substitutions:
   DEVICE_NAME: "aircard"
   DEVICE_FRIENDLY_NAME: "AirCard"
   BEDSIDE_OWN_DIGITS: "0"
-  PANEL_W: "320"
+  # The glass is 320 wide. Its first 56 belong to the side rail (components/aircard/rail.h), and Tessera has the rest.
+  PANEL_W: "264"
   PANEL_H: "240"
   DISPLAY_DPI: "143"
   ROTATION_LANDSCAPE: "0"
   TOUCH_MIRROR_X: "false"
   GRID_COLS: "2"
-  GRID_ROWS: "3"
+  GRID_ROWS: "4"
   GRID_COLS_PORTRAIT: "1"
   GRID_ROWS_PORTRAIT: "4"
   LVGL_BUFFER_SIZE: "25%"
-  # The range the AirCard's own software gives the touch driver (/sys/module/tsc2007/parameters).
-  TOUCH_CAL_X_MIN: "294"
+  GRID_GAP_X: "6"
+  GRID_GAP_Y: "6"
+  GRID_MARGIN: "6"
+  # The rail turns the pages and is the way back out of a popup, so there is no bar above or below the tiles.
+  SCROLL_Y: "6"
+  PAGE_BAR_H: "6"
+  # The range the AirCard's own software gives the touch driver (/sys/module/tsc2007/parameters), from 294 at the left
+  # edge of the glass: 925 is where the rail ends.
+  TOUCH_CAL_X_MIN: "925"
   TOUCH_CAL_X_MAX: "3901"
   TOUCH_CAL_Y_MIN: "471"
   TOUCH_CAL_Y_MAX: "3850"

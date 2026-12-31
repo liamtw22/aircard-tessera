@@ -54,8 +54,8 @@ def touch(path, x, y, down):
 
 
 async def set_up_touch(path):
-    """The first start asks for five crosses, three taps each."""
-    for x, y in ((20, 20), (299, 20), (299, 219), (20, 219), (159, 119)):
+    """The first start asks for five crosses, three taps each, on Tessera's part of the glass: the rail is before it."""
+    for x, y in ((76, 20), (299, 20), (299, 219), (76, 219), (187, 119)):
         for _ in range(3):
             touch(path, x, y, True)
             await asyncio.sleep(0.35)
@@ -129,7 +129,7 @@ async def drive(layout, out, frame, home):
     tiles = [(p, t) for p, page in enumerate(layout['pages']) for t in page['tiles']]
     await packet({'op': 'begin', 'inbox': 'text_sensor.preview', 'title': layout['title'], 'pages': len(layout['pages']),
                   'tiles': len(tiles), 'home': 0, 'keepalive': 3600, 'clock_24h': False})
-    cells = 6
+    cells = 8
     for i, (p, t) in enumerate(tiles):
         await packet({'op': 'tile', 'i': i, 'entity': t['entity'], 'slot': p * cells + t['slot'], 'name': t['name'],
                       'state': str(t['state']), 'a': t.get('a', {}), 'x': t.get('x', {}),
@@ -137,7 +137,7 @@ async def drive(layout, out, frame, home):
     for p, page in enumerate(layout['pages']):
         bar = [{**item, **({'i': icon(item['i'])} if item.get('i') else {})} for item in page.get('bar', layout.get('bar', []))]
         await packet({'op': 'page', 'p': p, 'items': bar, 'id': f'{p + 1:016x}', 'title': page['title'],
-                      'home_control': page.get('home', layout.get('home_control', True)), 'excluded': False,
+                      'home_control': page.get('home', layout.get('home_control', True)), 'excluded': page.get('excluded', False),
                       'icon': icon(page.get('icon'))})
     await packet({'op': 'commit'})
     for i, (p, t) in enumerate(tiles):

@@ -29,8 +29,31 @@ shutil.copy(HERE / 'board' / 'aircard770s.yaml', TREE / 'packages' / 'boards' / 
 sys.path.insert(0, str(TREE / 'tools' / 'render'))
 import host  # noqa: E402
 import material  # noqa: E402
+import rail  # noqa: E402
 
-HARDWARE = '''display:
+HARDWARE = '''aircard:
+  id: side_rail
+  screen: my_display
+  icons: rail_icons
+
+font:
+  - file: "${FONT_DIR}/materialdesignicons-webfont.ttf"
+    id: rail_icons
+    size: 28
+    bpp: 4
+    glyphs: @ICONS@
+  - file: "${FONT_DIR}/Roboto-500.ttf"
+    id: sky_time
+    size: 44
+    bpp: 4
+    glyphs: [":", "-", ".", "°", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+  - file: "${FONT_DIR}/Roboto-500.ttf"
+    id: sky_degrees
+    size: 30
+    bpp: 4
+    glyphs: ["-", "°", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+display:
   - platform: aircard
     id: my_display
     auto_clear_enabled: false
@@ -179,6 +202,63 @@ update:
     release_url: "@URL@/releases"
 
 interval:
+  - interval: 40ms
+    then:
+      - lambda: |-
+          runtime_tiles::sky_time_font = id(sky_time)->get_lv_font();
+          runtime_tiles::sky_degrees_font = id(sky_degrees)->get_lv_font();
+          runtime_tiles::lamp_icon_font = id(rail_icons)->get_lv_font();
+          static bool bare = false;
+          if (!bare) {  // the rail says which page this is and turns to the others
+            bare = true;
+            for (auto *o : {id(lbl_room), id(lbl_time), id(page_prev), id(page_next), id(page_number)}) {
+              lv_obj_set_style_opa(o, LV_OPA_TRANSP, 0);
+              lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+            }
+          }
+          if (!runtime_tiles::enabled || !runtime_tiles::model.configured) return;
+          auto &rest = screen_standby::the();
+          const bool popup = settings_screen::visible() || screen_hooks::is_away() || runtime_tiles::colour_shown() ||
+                             group_page::visible() || effects_page::visible() ||
+                             (runtime_tiles::detail_root && !lv_obj_has_flag(runtime_tiles::detail_root, LV_OBJ_FLAG_HIDDEN));
+          esphome::aircard::RailState state;
+          std::vector<int> pages;
+          static std::vector<uint32_t> tones;
+          static uint32_t looked = 0;
+          if (tones.empty() || millis() - looked > 500) {
+            looked = millis();
+            tones = runtime_tiles::rail_tones();
+          }
+          const int count = runtime_tiles::page_count();
+          for (int i = 0; i < count; i++) {
+            if (!runtime_tiles::model.page_data.in_dock(i)) continue;
+            const auto &records = runtime_tiles::model.page_data.records;
+            state.icons.push_back(i < (int) records.size() && records[i].icon ? tile_icon::utf8(records[i].icon) : "");
+            state.tones.push_back(i < (int) tones.size() ? tones[i] : 0);
+            if (i == id(tile_page)) state.page = pages.size();
+            pages.push_back(i);
+          }
+          state.card = popup;
+          state.dark = theme::screen_dark;
+          id(my_display).turn(id(screen_lvgl).get_rotation() == esphome::display::DISPLAY_ROTATION_180_DEGREES);
+          const int held = id(side_rail).held();
+          if (held >= 0) rest.touch(millis());
+          const int key = id(side_rail).tapped();
+          if (key >= 0 && key < (int) pages.size()) {
+            if (rest.in_standby()) {
+              rest.wake(millis());
+            } else {
+              if (popup && key == state.page && detail_bar::press_back()) return;  // one page back
+              if (settings_screen::visible()) settings_screen::close();
+              if (runtime_tiles::dismiss) runtime_tiles::dismiss();
+              if (pages[key] != id(tile_page)) {
+                runtime_tiles::navigation_history.clear();
+                id(tile_page) = pages[key];
+                id(show_tile_page).execute();
+              }
+            }
+          }
+          id(side_rail).show(state);
   - interval: 5s
     then:
       - lambda: |-
@@ -276,6 +356,10 @@ HARDWARE = HARDWARE.replace('@TEMPERATURES@', ''.join(TEMPERATURE % pair for pai
         ('SIM card', 'sim', 'true', 'sim_card()'), ('Mobile service', 'signal-cellular-outline', 'true', 'reading("NwService")'))))
 
 
+CORE = (TREE / 'packages' / 'core.yaml').read_text()  # every icon a page can have, and the rail's own
+HARDWARE = HARDWARE.replace('@ICONS@', '[' + ', '.join(sorted(set(re.findall(r'"\\U000F[0-9A-F]{4}"', CORE)) | {f'"\\U000F{c}"' for c in ('0765', '05A8', '00DF', '0594', '0425', '03D8', '040A', '03E4', '04AD', '04AE', '057E', '0581', '0498', '099E', '068A', '099D', '1828', '06BB', '0483', '075D', '075E')})) + ']')
+
+
 def swap(text, old, new):
     if old not in text:
         raise SystemExit(f'Tessera changed shape: {old!r} is gone')
@@ -360,6 +444,15 @@ build = AirCard(item, tree=TREE, work=WORK, esphome=(str(BASE / 'venv/bin/esphom
 WORK.mkdir(exist_ok=True)
 build.components()
 dark_by_hand(WORK / 'components' / 'smart_display')
+rail.popups(WORK / 'components' / 'smart_display')
+rail.home(WORK / 'components' / 'smart_display')
+rail.parts(WORK / 'components' / 'smart_display')
+rail.lamp(WORK / 'components' / 'smart_display')
+rail.warmth(WORK / 'components' / 'smart_display')
+rail.reading(WORK / 'components' / 'smart_display')
+rail.outlook(WORK / 'components' / 'smart_display')
+rail.tune(WORK / 'components' / 'smart_display')
+rail.guard(WORK / 'components' / 'smart_display')
 if '--stock-look' not in sys.argv:
     material.look(WORK / 'components' / 'smart_display')
 config = build.config()

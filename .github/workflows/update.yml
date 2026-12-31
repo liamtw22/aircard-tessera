@@ -7,7 +7,7 @@ on:
     - cron: '41 2,8,14,20 * * *'
   push:
     branches: [main]
-    paths: ['board/**', 'components/**', 'device/**', 'fetch/**', 'keys/**', 'scripts/**', 'tests/**', '.github/workflows/**', build.py, material.py, pack.sh, zig-ar]
+    paths: ['board/**', 'components/**', 'device/**', 'fetch/**', 'keys/**', 'scripts/**', 'tests/**', '.github/workflows/**', build.py, material.py, rail.py, pack.sh, zig-ar]
   workflow_dispatch:
     inputs:
       force:

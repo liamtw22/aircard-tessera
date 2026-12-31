@@ -11,4 +11,4 @@ C=$B/tessera/packages/core.yaml; FW=$(sed -n 's/^ *SCREEN_FIRMWARE_VERSION: "\([
 [ -x "$B/venv/bin/python" ] || python3 -m venv "$B/venv"
 "$B/venv/bin/pip" install -q --disable-pip-version-check --upgrade "esphome==$ESP" "ziglang==$ZIG" certifi pillow
 { echo "tessera $FW"; echo "esphome $ESP"; echo "zig $ZIG"; echo "certificates $("$B/venv/bin/python" -c 'import certifi; print(certifi.__version__)')"; echo "release $TAG"
-  echo "own $(git ls-files -s board components device/update.sh fetch keys build.py material.py pack.sh zig-ar scripts/prepare.sh scripts/build.sh | sha256sum | cut -c1-16)"; } | tee out/versions.new
+  echo "own $(git ls-files -s board components device/update.sh fetch keys build.py material.py rail.py pack.sh zig-ar scripts/prepare.sh scripts/build.sh | sha256sum | cut -c1-16)"; } | tee out/versions.new

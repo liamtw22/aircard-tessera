@@ -203,7 +203,8 @@ async def hardware(home, modem):
 
 
 async def main():
-    with tempfile.TemporaryDirectory() as home:
+    # In memory: on a disk its pauses count as the program's, and a tap lost to one leaves the calibration standing.
+    with tempfile.TemporaryDirectory(dir='/dev/shm' if os.path.isdir('/dev/shm') else None) as home:
         home = Path(home)
         frame = home / 'fb'
         frame.write_bytes(bytes(preview.W * preview.H * 2))

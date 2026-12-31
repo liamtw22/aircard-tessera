@@ -3,9 +3,8 @@ from esphome.components import display
 import esphome.config_validation as cv
 from esphome.const import CONF_ID, PLATFORM_HOST
 
-from . import aircard_ns
+from . import FbDisplay
 
-FbDisplay = aircard_ns.class_("FbDisplay", display.Display, cg.Component)
 CONFIG_SCHEMA = cv.All(
     display.FULL_DISPLAY_SCHEMA.extend({cv.GenerateID(): cv.declare_id(FbDisplay)}),
     cv.only_on(PLATFORM_HOST),

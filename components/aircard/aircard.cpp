@@ -3,6 +3,8 @@
 #include "esphome/core/log.h"
 #include "esphome/components/display/display_color_utils.h"
 #include <arpa/inet.h>
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -102,13 +104,13 @@ void FbDisplay::draw_pixels_internal(int x_start, int y_start, int w, int h, con
     return;
   }
   const int stride = x_offset + w + x_pad;
-  const int left = std::max(x_start, 0), right = std::min(x_start + w, WIDTH);
+  const int left = std::max(x_start, 0), right = std::min(x_start + w, WIDTH - RAIL), strip = this->turned_ ? 0 : RAIL;
   const int top = std::max(y_start, 0), bottom = std::min(y_start + h, HEIGHT);
   if (left >= right || top >= bottom)
     return;
   for (int y = top; y < bottom; y++) {
     const uint8_t *from = ptr + (stride * (y - y_start + y_offset) + x_offset + left - x_start) * 2;
-    uint16_t *to = &this->pixels_[y][left];
+    uint16_t *to = &this->pixels_[y][strip + left];
     std::memcpy(to, from, (right - left) * 2);
     if (big_endian) {
       for (int x = 0; x < right - left; x++)
@@ -118,14 +120,25 @@ void FbDisplay::draw_pixels_internal(int x_start, int y_start, int w, int h, con
   this->dirty_(top, bottom - 1);
 }
 
+void FbDisplay::put_pixel(int x, int y, Color color) {
+  if (x < 0 || y < 0 || x >= RAIL || y >= HEIGHT)
+    return;
+  if (this->turned_) {
+    x = WIDTH - 1 - x;
+    y = HEIGHT - 1 - y;
+  }
+  this->pixels_[y][x] = display::ColorUtil::color_to_565(color);
+  this->dirty_(y, y);
+}
+
 void FbDisplay::draw_pixel_at(int x, int y, Color color) {
   switch (this->rotation_) {
     case display::DISPLAY_ROTATION_90_DEGREES:
       std::swap(x, y);
-      x = WIDTH - x - 1;
+      x = WIDTH - RAIL - x - 1;
       break;
     case display::DISPLAY_ROTATION_180_DEGREES:
-      x = WIDTH - x - 1;
+      x = WIDTH - RAIL - x - 1;
       y = HEIGHT - y - 1;
       break;
     case display::DISPLAY_ROTATION_270_DEGREES:
@@ -135,13 +148,18 @@ void FbDisplay::draw_pixel_at(int x, int y, Color color) {
     default:
       break;
   }
-  if (x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT)
+  if (x < 0 || y < 0 || x >= WIDTH - RAIL || y >= HEIGHT)
     return;
-  this->pixels_[y][x] = display::ColorUtil::color_to_565(color);
+  this->pixels_[y][(this->turned_ ? 0 : RAIL) + x] = display::ColorUtil::color_to_565(color);
   this->dirty_(y, y);
 }
 
 // ---- touch and key
+
+static std::atomic<int> finger_row{-1}, tap_row{-1};
+
+int rail_finger() { return finger_row; }
+int rail_tap() { return tap_row.exchange(-1); }
 
 /// Keeps the device for this program while it runs. swiapp reads the panel and the key as well, and answered each press
 /// of the key with a change of the backlight of its own.
@@ -181,8 +199,30 @@ void EvdevTouch::update_touches() {
   if (this->down_ || this->tapped_) {
     const float x = this->x_, y = this->y_;
     const auto fit = [](float v) { return static_cast<int16_t>(std::lround(std::min(std::max(v, 0.0f), 4095.0f))); };
-    this->add_raw_touch_position_(0, fit(this->c_[0] * x + this->c_[1] * y + this->c_[2]),
-                                  fit(this->c_[3] * x + this->c_[4] * y + this->c_[5]));
+    float at_x = this->c_[0] * x + this->c_[1] * y + this->c_[2];
+    const float at_y = this->c_[3] * x + this->c_[4] * y + this->c_[5];
+    // Readings of the panel as board/aircard770s.yaml has them: Tessera's part starts at x_raw_min_, the rail before it.
+    const float per_pixel = (this->x_raw_max_ - this->x_raw_min_) / static_cast<float>(WIDTH - FbDisplay::RAIL);
+    auto *screen = static_cast<FbDisplay *>(this->display_);
+    const float rail = FbDisplay::RAIL * per_pixel;
+    const bool in_rail = screen->turned() ? at_x > this->x_raw_max_ - rail : at_x < this->x_raw_min_;
+    if (!this->landed_)  // where a finger lands decides for as long as it stays
+      this->on_rail_ = in_rail;
+    this->landed_ = true;
+    if (this->on_rail_) {
+      const int row = static_cast<int>((at_y - this->y_raw_min_) * HEIGHT / (this->y_raw_max_ - this->y_raw_min_));
+      finger_row = std::min(std::max(screen->turned() ? HEIGHT - 1 - row : row, 0), HEIGHT - 1);
+    } else {
+      if (screen->turned())
+        at_x += rail;
+      this->add_raw_touch_position_(0, fit(at_x), fit(at_y));
+    }
+  }
+  if (!this->down_ && this->landed_) {
+    if (this->on_rail_)
+      tap_row = finger_row.load();
+    finger_row = -1;
+    this->landed_ = false;
   }
   this->tapped_ = false;
 }

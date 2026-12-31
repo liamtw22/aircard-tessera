@@ -105,15 +105,35 @@ inline bool material_busy(const Tile &t) {
                            "rins", "spin", "warm", "proof"});
 }
 inline bool material_idle(const Tile &t) {
-  return material_word(t, {"off", "standby", "idle", "finished", "clean", "none", "disarmed", "ready", "end of"});
+  // A thermostat that rests, and a reading: nothing is going on, so its icon is quiet.
+  if (t.domain() == Domain::CLIMATE) return t.extra().hvac_action == "idle" || t.extra().hvac_action == "off";
+  if (t.domain() == Domain::SENSOR && !t.unit.empty()) return true;
+  if (t.domain() == Domain::MEDIA_PLAYER) return t.state != "playing" && t.state != "buffering" && t.state != "on";
+  return material_word(t, {"off", "standby", "idle", "finished", "clean", "none", "disarmed", "ready", "end of", "all off", "all idle"});
+}
+// The house's own lines ("All quiet", "Front door open", "2 on"): what they have in them.
+inline bool material_says(const Tile &t, std::initializer_list<const char *> parts) {
+  if (t.domain() != Domain::SENSOR || !t.unit.empty()) return false;
+  std::string word = t.state;
+  for (char &c : word) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (const char *part : parts)
+    if (word.find(part) != std::string::npos) return true;
+  return false;
 }
 inline int material_fill(const Tile &t) {
   using namespace theme::material;
   if (!fills() || t.transparent || !fresh() || !t.available() || !t.active()) return -1;
   switch (t.domain()) {
     case Domain::LIGHT: return YELLOW;
-    case Domain::SENSOR: return material_busy(t) ? BLUE : -1;
-    case Domain::CLIMATE: return t.state == "cool" ? BLUE : t.state == "heat" ? ORANGE : MINT;
+    case Domain::SENSOR: return material_says(t, {"all quiet"}) ? GREEN : material_says(t, {" open"}) ? ORANGE
+                                : material_says(t, {"leak", "smoke", "alarm"}) ? RED : material_says(t, {" on"}) ? YELLOW
+                                : material_busy(t) ? BLUE : -1;
+    // Only while it works: that it could heat is true all winter.
+    case Domain::CLIMATE: {
+      const std::string &doing = t.extra().hvac_action;
+      if (doing == "idle" || doing == "off") return -1;
+      return doing == "cooling" || t.state == "cool" ? BLUE : t.state == "heat" ? ORANGE : MINT;
+    }
     case Domain::BINARY_SENSOR: {
       const std::string &c = t.device_class;
       if (c == "door" || c == "window" || c == "garage_door" || c == "opening" || c == "lock") return ORANGE;
@@ -124,7 +144,7 @@ inline int material_fill(const Tile &t) {
     }
     case Domain::LOCK: return ORANGE;
     case Domain::ALARM_CONTROL_PANEL: return t.state == "triggered" ? RED : BLUE;
-    case Domain::MEDIA_PLAYER: return t.state == "idle" ? -1 : GRAY;
+    case Domain::MEDIA_PLAYER: return t.state == "playing" || t.state == "buffering" || t.state == "on" ? (t.device_class == "tv" ? GRAY : PURPLE) : -1;
     case Domain::SWITCH:
     case Domain::FAN:
     case Domain::INPUT_BOOLEAN:
@@ -219,10 +239,12 @@ def look(folder):
         text = swap(text, '  set_color(w.circle, LV_STYLE_BG_COLOR, ground);\n',
                     '  set_color(w.circle, LV_STYLE_BG_COLOR, ground);\n'
                     '  // The dashboard\'s icons stand on rounded squares, 10 in 32.\n'
-                    '  if (!w.key && !t.is_button()) set_number(w.circle, LV_STYLE_RADIUS, disc * 10 / 32);\n')
+                    '  if (!w.key && !t.is_button()) set_number(w.circle, LV_STYLE_RADIUS, t.domain() == Domain::LIGHT && !tone.on ? disc / 2 : disc * 10 / 32);\n')
         text = swap(text, '  set_color(w.unit, LV_STYLE_TEXT_COLOR, theme::color(t.is_page() ? theme::CHEVRON : theme::SLATE));\n',
                     '  set_color(w.unit, LV_STYLE_TEXT_COLOR,\n'
                     '            filled ? muted : theme::color(t.is_page() ? theme::CHEVRON : theme::SLATE));\n')
+        text = swap(text, '  set_color(w.title, LV_STYLE_TEXT_COLOR, ink);\n',
+                    '  set_color(w.title, LV_STYLE_TEXT_COLOR, t.display == "watch" && !w.key ? muted : ink);\n')
         # A reading shown large is the tile's point: in the words' own colour, not the quiet one.
         text = swap(text, '  set_color(w.value, LV_STYLE_TEXT_COLOR, muted);\n',
                     '  set_color(w.value, LV_STYLE_TEXT_COLOR, t.display == "watch" && !w.key ? ink : muted);\n')
