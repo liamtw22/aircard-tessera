@@ -159,9 +159,14 @@ void FbDisplay::draw_pixel_at(int x, int y, Color color) {
 
 static std::atomic<int> finger_row{-1}, tap_row{-1};
 static std::atomic<bool> panel_slept{false};
+/// The AirCard is about to go off: the light stays out, whatever it should be.
+static std::atomic<bool> leaving{false};
+/// The screen is off altogether, not just dimmed.
+static std::atomic<bool> screen_off{false};
 
 int rail_finger() { return finger_row; }
 int rail_tap() { return tap_row.exchange(-1); }
+void screen_is_off(bool off) { screen_off = off; }
 
 /// Keeps the device for this program while it runs. swiapp reads the panel and the key as well, and answered each press
 /// of the key with a change of the backlight of its own. What it still does without them: Backlight::loop().
@@ -189,6 +194,11 @@ void EvdevTouch::set_raw_correction(float xx, float xy, float xc, float yx, floa
 void EvdevTouch::update_touches() {
   if (panel_slept.exchange(false))  // the driver does not say that a finger went up while the panel slept
     this->down_ = false;
+  // A pocket touches a screen that is off as well. Such a touch counts for nothing, also when the light comes on under it.
+  if (screen_off)
+    this->deaf_ = true;
+  else if (!this->down_)
+    this->deaf_ = false;
   KernelEvent event;
   while (read(this->fd_, &event, sizeof(event)) == static_cast<ssize_t>(sizeof(event))) {
     if (event.type == 3 && event.code == 0) {
@@ -199,6 +209,11 @@ void EvdevTouch::update_touches() {
       this->down_ = event.value != 0;
       this->tapped_ |= this->down_;  // a tap shorter than one read still counts
     }
+  }
+  if (this->deaf_) {
+    this->tapped_ = this->landed_ = false;
+    finger_row = -1;
+    return;
   }
   if (this->down_ || this->tapped_) {
     const float x = this->x_, y = this->y_;
@@ -259,8 +274,10 @@ static int number_in(const char *file) {
   return size > 0 ? std::atoi(text) : -1;
 }
 
+int Backlight::wanted_() const { return leaving ? 0 : this->level_; }
+
 void Backlight::light_() {
-  if (!put_number(light_file(), this->level_))
+  if (!put_number(light_file(), this->wanted_()))
     ESP_LOGW(TAG, "Backlight write failed: %s", std::strerror(errno));
 }
 
@@ -283,7 +300,7 @@ void Backlight::loop() {
     if (put_number(panel, 0))
       panel_slept = true;
   }
-  if (this->level_ >= 0 && number_in(light_file()) != this->level_)
+  if (this->level_ >= 0 && number_in(light_file()) != this->wanted_())
     this->light_();
 }
 #endif
@@ -304,7 +321,19 @@ void PowerKey::loop() {
     if (event.type == 1 && event.code == 116 && event.value != 2)
       this->publish_state(event.value != 0);
   }
+  if (!leaving || this->gone_)
+    return;
+  if (this->state) {
+    this->down_at_ = millis();
+  } else if (millis() - this->down_at_ >= 300) {
+    this->gone_ = true;
+    power_off();
+  }
 }
+
+/// The power chip starts the AirCard again at once when the button is still down as the power goes. So the screen goes dark
+/// first, as the sign to let go, and the power follows then.
+void PowerKey::off_when_let_go() { leaving = true; }
 #endif
 
 }  // namespace esphome::aircard

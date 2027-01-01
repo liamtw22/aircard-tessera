@@ -245,6 +245,7 @@ def look(folder):
                     '            filled ? muted : theme::color(t.is_page() ? theme::CHEVRON : theme::SLATE));\n')
         text = swap(text, '  set_color(w.title, LV_STYLE_TEXT_COLOR, ink);\n',
                     '  set_color(w.title, LV_STYLE_TEXT_COLOR, t.display == "watch" && !w.key ? muted : ink);\n')
+        text = swap(text, '  set_number(w.tile, LV_STYLE_BORDER_WIDTH, 1);\n', '  set_number(w.tile, LV_STYLE_BORDER_WIDTH, 0);\n')
         # A reading shown large is the tile's point: in the words' own colour, not the quiet one.
         text = swap(text, '  set_color(w.value, LV_STYLE_TEXT_COLOR, muted);\n',
                     '  set_color(w.value, LV_STYLE_TEXT_COLOR, t.display == "watch" && !w.key ? ink : muted);\n')
@@ -260,8 +261,14 @@ def look(folder):
         return swap(text, '    auto *disc = dot(0, x, y, size);\n',
                     '    auto *disc = dot(0, x, y, size);\n    set_number(disc, LV_STYLE_RADIUS, size * 10 / 32);\n')
 
+    def edge(text):  # the point of a tile's outline goes to its padding (build.py does it for the style): it stood around the sky as a ring
+        text = swap(text, '  lv_obj_set_style_border_width(tile, 1, 0);\n', '  lv_obj_set_style_border_width(tile, 0, 0);\n')
+        return swap(text, '    lv_obj_set_style_pad_top(tile, 4, 0);\n    lv_obj_set_style_pad_bottom(tile, 4, 0);\n',
+                    '    lv_obj_set_style_pad_top(tile, 5, 0);\n    lv_obj_set_style_pad_bottom(tile, 5, 0);\n')
+
     edit('theme.h', theme)
     edit('theme_lit.h', lit)
     edit('tile_controls_lvgl.h', controls)
     edit('tile_paint_lvgl.h', lambda text: tone(paint(text)))
+    edit('tile_widgets_lvgl.h', edge)
     edit('weather_tile_lvgl.h', weather)

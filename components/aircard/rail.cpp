@@ -11,7 +11,7 @@ struct Look {
   uint32_t page, patch, chosen, other, back, on_back;
 };
 static constexpr Look DARK{0x080C10, 0x475174, 0xDDE2FF, 0x8F909B, 0xBBC5EE, 0x353F61};
-static constexpr Look LIGHT{0xFAF8FE, 0xB7C5FA, 0x303E6B, 0x797A84, 0x505D8C, 0xFAF8FF};
+static constexpr Look LIGHT{0xF7F7FF, 0xB7C5FA, 0x303E6B, 0x797A84, 0x505D8C, 0xFAF8FF};
 static constexpr int MOST = 6, EDGE = 6, GAP = 4, CORNER = 14;  // the same edge as the tiles and the popups keep
 static const char *const ARROW_LEFT = "\U000F004D", *const DOT = "\U000F0765";
 

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import signal
 import struct
 import subprocess
 import sys
@@ -157,17 +158,36 @@ async def hardware(home, modem):
     check('the mobile radio goes off', await until(lambda: state('Mobile radio') is False and 'AT+CFUN=4' in modem.asked, 8), modem.asked[-4:])
 
     led = names['LED'].key
-    client.light_command(led, state=True, brightness=0.5)
-    check('the LED lights at half strength', await until(lambda: modem.value() == 0xAD, 1), hex(modem.value()))
-    start = len(modem.stood())
-    await until(lambda: len(modem.stood()) >= start + 21, 38)
-    late = [sorted(t for i, t in modem.stood()[start + 3:] if i == n) for n in range(3)]
-    # Each of the modem's three writes by itself. A busy computer delays single ones; unanswered they stand for 500 ms.
-    # On the AirCard 26 writes in a row stood for 0.4 to 2.6 ms. A computer that runs this test beside others is late now and
-    # then; one that does not know the modem's rhythm is about 65 ms late every time.
-    check('and stays so while the modem blinks', all(t and t[(len(t) - 1) // 2] <= 40 and t[-1] <= 200 for t in late), late)
+    check('the LED is off until someone wants it', states[led].state is False and await until(lambda: modem.value() == 0xA0, 1), hex(modem.value()))
+    check('it can blink, and nothing else', list(names['LED'].effects) == ['None', 'Blink'] or list(names['LED'].effects) == ['Blink'], names['LED'].effects)
+
+    async def stays(what, skip, writes):
+        # Each of the modem's writes by itself. A busy computer delays single ones; unanswered they stand for 500 ms.
+        # On the AirCard 26 writes in a row stood for 0.4 to 2.6 ms. A computer that runs this test beside others is late now and
+        # then; one that does not know the modem's rhythm is about 65 ms late every time.
+        start = len(modem.stood()) + skip
+        await until(lambda: len(modem.stood()) >= start + 12, 32)
+        late = [sorted(t for i, t in modem.stood()[start:] if i == n) for n in writes]
+        check(what, all(t and t[(len(t) - 1) // 2] <= 40 and t[-1] <= 200 for t in late), late)
+    await stays('and stays off while the modem blinks', 3, (0, 1, 2))
+    client.light_command(led, state=True)
+    check('the LED lights', await until(lambda: modem.value() == 0xBD, 1), hex(modem.value()))
+    modem.blink.send_signal(signal.SIGUSR1)
+    # Lit, it has the very value the modem lights it with, so only the two writes that put it out can be answered.
+    await stays('and stays lit, also when the rhythm has moved', 6, (1, 2))
     client.light_command(led, state=False)
     check('it goes off', await until(lambda: modem.value() == 0xA0, 1), hex(modem.value()))
+    client.light_command(led, state=True, effect='Blink')
+    seen = []
+    for _ in range(90):
+        seen.append(modem.value())
+        await asyncio.sleep(0.05)
+    turns = sum(a != b for a, b in zip(seen, seen[1:]))
+    check('it blinks', 3 <= turns <= 8 and set(seen) - {-1, 0xBC} == {0xA0, 0xBD}, (turns, {hex(v) for v in seen}))
+    client.light_command(led, state=False)
+    check('and stops', await until(lambda: modem.value() == 0xA0, 1), hex(modem.value()))
+    await asyncio.sleep(2.2)
+    check('for good', modem.value() == 0xA0, hex(modem.value()))
     named = {(modem.led / 'addr').read_text().strip() for _ in range(200)} - {''}  # empty while the program writes it
     check('no other register was named', named == {'0x051'}, named)
 
@@ -191,6 +211,75 @@ async def hardware(home, modem):
         check(f'press {2 * n + 2} switches it on', await until(lambda: light() == lit, 2), light())
         await asyncio.sleep(0.5)
         check('and it stays on', light() == lit, light())
+    # In a pocket: switched off with the button, a touch counts for nothing until the button lights the screen again.
+    def finger(y, down):
+        preview.touch(home / 'touch', 28, y, down)
+
+    async def tap(y):
+        finger(y, True)
+        await asyncio.sleep(0.2)
+        finger(y, False)
+        await asyncio.sleep(0.6)
+
+    def rail():
+        frame = (home / 'fb').read_bytes()
+        return [frame[row * 640:row * 640 + 112] for row in range(240)]
+    await tap(60)  # two pages share the rail: this is the first one's half
+    first = rail()
+    await press(0.15)
+    await until(lambda: light() == 0, 3)
+    for y in (180, 100, 217):
+        await tap(y)
+    check('a touch does not light a screen that was switched off', light() == 0, light())
+    finger(180, True)
+    await asyncio.sleep(0.3)
+    if light() == 0:
+        await press(0.15)
+    check('the button lights it', await until(lambda: light() == lit, 2), light())
+    await asyncio.sleep(0.5)
+    finger(180, False)
+    await asyncio.sleep(0.6)
+    check('a finger that was there before counts for nothing', rail() == first)
+    await tap(180)
+    check('and the next touch works', rail() != first)
+
+    # The theme: Auto goes by the sun in Home Assistant, a choice stands until the next one.
+    asked = []
+    client.subscribe_home_assistant_states(lambda entity, attribute: asked.append(entity), lambda entity, attribute: asked.append(entity))
+    check('it asks Home Assistant for the sun', await until(lambda: 'sun.sun' in asked, 3), asked)
+    sun = lambda state: client.send_home_assistant_state('sun.sun', '', state)
+    dark = lambda: state('Dark mode')
+    client.select_command(names['Theme'].key, 'Auto')
+    sun('above_horizon')
+    check('by day it is light', await until(lambda: dark() is False, 5), dark())
+    sun('below_horizon')
+    check('after sunset it is dark', await until(lambda: dark() is True and state('Theme') == 'Auto', 5), (dark(), state('Theme')))
+    client.select_command(names['Theme'].key, 'Light')
+    check('Light is light at night too', await until(lambda: dark() is False and state('Theme') == 'Light', 5), (dark(), state('Theme')))
+    client.switch_command(names['Dark mode'].key, True)
+    check('the Dark mode switch is a choice as well', await until(lambda: state('Theme') == 'Dark' and dark() is True, 6), (dark(), state('Theme')))
+    sun('above_horizon')
+    await asyncio.sleep(3)
+    check('and the sun does not undo it', dark() is True, dark())
+
+    # The settings page: the first button of the rail held opens it, tapped it goes back.
+    def glass():
+        frame = (home / 'fb').read_bytes()
+        return [frame[row * 640 + 112:row * 640 + 640] for row in range(240)]
+    await tap(60)
+    await asyncio.sleep(0.5)
+    page = glass()
+    finger(60, True)
+    await asyncio.sleep(1)
+    finger(60, False)
+    await asyncio.sleep(1)
+    opened = glass()
+    check('the first button held opens the settings', opened != page)
+    await asyncio.sleep(1)
+    check('and letting go does not close them', glass() == opened)
+    await tap(60)
+    await asyncio.sleep(0.5)
+    check('a tap on it closes them', glass() == page)
     # AT&T's program has a screen timeout of its own. It starts when the cable goes in or out, and ends with the light out
     # and the touch panel asleep.
     (home / 'light').write_text('0\n')
@@ -209,9 +298,19 @@ async def hardware(home, modem):
     check('held for a moment it only asks', not (home / 'off').exists() and light() == lit, light())
     await press(0.15)
     check('a click after that still works', await until(lambda: light() == 0, 3), light())
+    # A button that is still down when the power goes starts the AirCard again at once.
+    await press(0.15)
+    check('and one more lights it', await until(lambda: light() == lit, 2), light())
+    await asyncio.sleep(0.5)
     key(True)
-    check('held it switches the AirCard off', await until(lambda: (home / 'off').exists(), 8))
+    await asyncio.sleep(4.5)
+    check('held it warns first', light() == lit and not (home / 'off').exists(), light())
+    check('held long enough the screen goes dark', await until(lambda: light() == 0, 4), light())
+    await asyncio.sleep(1.5)
+    check('and nothing is switched off while the button is down', not (home / 'off').exists())
+    check('nor does the light come back', light() == 0, light())
     key(False)
+    check('let go it switches the AirCard off', await until(lambda: (home / 'off').exists(), 3))
     await client.disconnect()
 
 

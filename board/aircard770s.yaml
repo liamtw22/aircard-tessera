@@ -34,3 +34,40 @@ substitutions:
   TOUCH_CAL_X_MAX: "3901"
   TOUCH_CAL_Y_MIN: "471"
   TOUCH_CAL_Y_MAX: "3850"
+  # The AirCard's own page of the settings, and going back Home under Standby & night: Navigation is not in the menu.
+  BOOT_BOARD_SETTINGS: |-
+    {
+      using namespace settings_screen;
+      static const char *const LED[] = {"Off", "On", "Blink"};
+      static const Own led{.words = "LED"}, radio{.words = "Mobile radio"};
+      static const Own battery{.words = "Battery", .text = [](void *) { return esphome::aircard::battery_line(); }};
+      static const Own off{.words = "Switch off", .confirm = "Tap again: off", .run = [](void *) { id(board_button).off_when_let_go(); }};
+      static const Own home{.words = "Go back Home"};
+      version_text = [] { return std::string(id(board_update).update_info.current_version); };
+      board_facts = []() -> Facts {
+        const std::string line = esphome::aircard::battery_line();
+        return {{line, line.substr(0, line.find(','))}};
+      };
+      const auto own_row = [](Kind kind, const Own *own, const char *icon = "") {
+        Row row{};
+        row.kind = kind;
+        row.own = own;
+        row.icon = icon;
+        return row;
+      };
+      board_rows.push_back(own_row(Kind::info, &battery));
+      board_rows.push_back(named(choice(NO_TEXT, []() -> int32_t {
+        if (!id(board_led).remote_values.is_on()) return 0;
+        return std::string(id(board_led).get_effect_name()) == "Blink" ? 2 : 1;
+      }, [](int32_t value) {
+        auto call = id(board_led).make_call();
+        call.set_state(value != 0);
+        call.set_effect(value == 2 ? "Blink" : "None");
+        call.perform();
+      }, LED, 3), &led));
+      board_rows.push_back(named(toggle(NO_TEXT, []() -> int32_t { return esphome::aircard::mobile_radio() == 1; },
+                                        [](int32_t value) { esphome::aircard::mobile_radio(value != 0); },
+                                        [] { return esphome::aircard::mobile_radio() >= 0; }), &radio));
+      board_rows.push_back(own_row(Kind::action, &off, "\U000F0425"));
+      add_rows(STANDBY_PAGE, {group(), named(navigation_rows[0], &home), navigation_rows[1], navigation_rows[2]});
+    }

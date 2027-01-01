@@ -168,6 +168,15 @@ std::string power_source() {
   return kind == "Port" ? "Computer" : kind == "Wall" ? "Charger" : "USB";
 }
 
+std::string battery_line() {
+  const float level = battery_level();
+  if (std::isnan(level))
+    return "Not known";
+  const std::string from = power_source();
+  return std::to_string(static_cast<int>(level)) + "%" +
+         (battery_charging() == 1 ? ", charging" : from.empty() || from == "Battery" ? "" : ", plugged in");
+}
+
 std::string sim_card() {
   start();
   std::lock_guard<std::mutex> hold(lock);

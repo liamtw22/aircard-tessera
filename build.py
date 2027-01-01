@@ -74,13 +74,12 @@ output:
     id: led_sink
 
 light:
-  - platform: monochromatic
+  - platform: binary
+    id: board_led
     name: "LED"
     icon: mdi:led-on
     output: led_sink
     restore_mode: RESTORE_DEFAULT_OFF
-    gamma_correct: 1.0
-    default_transition_length: 0s
     effects:
       - strobe:
           name: Blink
@@ -89,18 +88,34 @@ light:
               duration: 500ms
             - state: false
               duration: 1500ms
-      - pulse:
-          name: Breathe
-          transition_length: 1500ms
-          update_interval: 1500ms
 
 globals:
   - id: switching_off
     type: bool
     initial_value: "false"
+  - id: theme_kept  # Auto, Light, Dark
+    type: int
+    restore_value: yes
+    initial_value: "0"
+
+select:
+  - platform: template
+    id: board_theme
+    name: "Theme"
+    icon: mdi:theme-light-dark
+    entity_category: config
+    options: ["Auto", "Light", "Dark"]
+    update_interval: 2s
+    lambda: 'return std::string(settings_screen::THEMES[settings_screen::theme_choice]);'
+    set_action:
+      - lambda: |-
+          for (int i = 0; i < 3; i++) {
+            if (x == settings_screen::THEMES[i]) settings_screen::choose_theme(i);
+          }
+          id(board_theme).update();
 
 script:
-  # The button held: a warning after a second and a half, off after four.
+  # The button held: a warning after a second and a half, dark after five and a half, off when it is let go.
   - id: button_held
     mode: restart
     then:
@@ -122,7 +137,7 @@ script:
       - script.execute:
           id: alert_show
           title: "Switching off"
-          subtitle: "Hold the button to start again."
+          subtitle: "Let go when the screen goes dark."
           icon: "power"
           color: "red"
           button_text: ""
@@ -132,7 +147,7 @@ script:
           timeout: 0
           flash: false
       - delay: 1500ms
-      - lambda: 'esphome::aircard::power_off();'
+      - lambda: 'id(board_button).off_when_let_go();'
 
 binary_sensor:
   - platform: aircard
@@ -197,6 +212,7 @@ switch:
 
 update:
   - platform: aircard
+    id: board_update
     name: "Update"
     version: "@VERSION@"
     release_url: "@URL@/releases"
@@ -205,6 +221,7 @@ interval:
   - interval: 40ms
     then:
       - lambda: |-
+          esphome::aircard::screen_is_off(screen_standby::the().at_rest());
           runtime_tiles::sky_time_font = id(sky_time)->get_lv_font();
           runtime_tiles::sky_degrees_font = id(sky_degrees)->get_lv_font();
           runtime_tiles::lamp_icon_font = id(rail_icons)->get_lv_font();
@@ -243,7 +260,21 @@ interval:
           id(my_display).turn(id(screen_lvgl).get_rotation() == esphome::display::DISPLAY_ROTATION_180_DEGREES);
           const int held = id(side_rail).held();
           if (held >= 0) rest.touch(millis());
-          const int key = id(side_rail).tapped();
+          int key = id(side_rail).tapped();
+          // The first button held: the settings page. Lifting the finger is no tap then.
+          static uint32_t since = 0;
+          static bool opened = false;
+          if (key >= 0 && opened) key = -1;
+          if (held != 0) {
+            since = 0;
+            opened = false;
+          } else if (since == 0) {
+            since = millis() | 1;
+          } else if (!opened && millis() - since > 600 && !rest.in_standby() && !settings_screen::visible() &&
+                     (!settings_screen::may_open || settings_screen::may_open())) {
+            opened = true;
+            settings_screen::open();
+          }
           if (key >= 0 && key < (int) pages.size()) {
             if (rest.in_standby()) {
               rest.wake(millis());
@@ -259,6 +290,21 @@ interval:
             }
           }
           id(side_rail).show(state);
+  - interval: 2s
+    then:
+      - lambda: |-
+          // Auto goes by the sun as Home Assistant has it, and by the clock before that is known.
+          const int minute = runtime_tiles::minute_of_day();
+          const std::string sun = id(sun_now).state;
+          settings_screen::after_sunset = sun == "below_horizon" ? 1 : sun == "above_horizon" ? 0 : minute < 0 || millis() < 30000 ? -1 : minute < 420 || minute >= 1140;
+          if (!runtime_tiles::enabled) return;
+          static bool loaded = false;
+          if (!loaded) {
+            loaded = true;
+            settings_screen::theme_choice = std::clamp(id(theme_kept), 0, 2);
+            settings_screen::keep_theme = [](int32_t choice) { id(theme_kept) = choice; };
+          }
+          settings_screen::follow_theme();
   - interval: 5s
     then:
       - lambda: |-
@@ -328,6 +374,10 @@ sensor:
     lambda: 'return esphome::aircard::free_memory();'
 
 text_sensor:
+  - platform: homeassistant
+    id: sun_now
+    entity_id: sun.sun
+    internal: true
 @TEXTS@'''
 TEMPERATURE = '''  - platform: template
     name: "%s"
@@ -379,6 +429,11 @@ def host_core(tree):
     if '--stock-look' not in sys.argv:  # no outline around an alert either
         card = '                id: alert_card\n                align: CENTER\n                styles: paint_raised\n                bg_opa: COVER\n                radius: 18\n                border_width: '
         text = swap(text, card + '1\n', card + '0\n')
+        # nor around a tile, where it stood around the sky as a ring: its point goes to the padding
+        edge = '      radius: ${TILE_RADIUS}\n      border_width: 1\n      border_opa: COVER\n'
+        sides = [f'      pad_{side}: ${{TILE_PAD}}\n' for side in ('left', 'right', 'top', 'bottom')]
+        text = swap(text, edge + ''.join(sides), '      radius: ${TILE_RADIUS}\n      border_width: 0\n'
+                    + ''.join(side.replace('TILE_PAD', ' (TILE_PAD | int) + 1 ') for side in sides))
     text = swap(text, 'id(my_display).set_headless(true);', 'esphome::aircard::fill_link(wifi_status::host_link);')
     return swap(text, "'return {\"127.0.0.1\"};'", "'return esphome::aircard::ip_address();'")
 
@@ -453,6 +508,7 @@ rail.reading(WORK / 'components' / 'smart_display')
 rail.outlook(WORK / 'components' / 'smart_display')
 rail.tune(WORK / 'components' / 'smart_display')
 rail.guard(WORK / 'components' / 'smart_display')
+rail.preferences(WORK / 'components' / 'smart_display')
 if '--stock-look' not in sys.argv:
     material.look(WORK / 'components' / 'smart_display')
 config = build.config()

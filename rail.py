@@ -227,6 +227,7 @@ static void lay_sky(View &v, Widgets &w, const Tile &t, const std::string &value
   const lv_font_t *warm = sky_degrees_font ? sky_degrees_font : watch_value_font;
   if (available && std::isfinite(t.current))
     put(degrees(std::round(t.current)), warm, date_y - high(warm) + warm->base_line - 1, room / 2, LV_TEXT_ALIGN_RIGHT, ink);
+  put("\U000F0493", mini_icon_font, 11, 24, LV_TEXT_ALIGN_RIGHT, soft);  // the settings (tile_tap_lvgl.h)
 }
 '''
 
@@ -692,6 +693,8 @@ inline uint32_t lamp_light(const LampNow &n) {
   if (n.saturation >= 10) return tile_controls::lamp_color(n.hue, n.saturation);
   return theme::material::hue(theme::material::YELLOW).key;
 }
+// The slider's handle: by day the lamp's own colour would hardly show on the pale card.
+inline uint32_t lamp_handle(const LampNow &n) { return theme::dark ? lamp_light(n) : theme::material::hue(theme::material::YELLOW).key; }
 inline const theme::material::Hue *lamp_hue(bool on) { return on ? &theme::material::hue(theme::material::YELLOW) : nullptr; }
 
 // ---- what its keys and sliders ask for
@@ -783,7 +786,7 @@ inline void lamp_slider_event(lv_event_t *e) {
     const uint32_t light = lamp_light(n);
     slide_bare(slider, false);
     set_color(slider, LV_STYLE_BG_COLOR, lv_color_hex(light), LV_PART_INDICATOR);
-    set_color(slider, LV_STYLE_BG_COLOR, lv_color_hex(light), LV_PART_KNOB);
+    set_color(slider, LV_STYLE_BG_COLOR, lv_color_hex(lamp_handle(n)), LV_PART_KNOB);
     lamp_say(n, std::max(10, raw));
   } else if (screen_input::touch_guard.accept_slider(esphome::millis(), 380)) {
     // A lamp's own strength, or the light's as its tile's slider sends it.
@@ -795,7 +798,7 @@ inline void lamp_slider_paint(lv_obj_t *slider, const Tile &t, const CardPart &)
   const LampNow n = lamp_now(t);
   const Shade s = shade_of(lamp_hue(n.on));
   if (lv_obj_has_state(slider, LV_STATE_PRESSED)) return;
-  slide_wear(slider, s.quiet, n.on ? lamp_light(n) : s.quiet, n.on ? lamp_light(n) : s.soft);
+  slide_wear(slider, s.quiet, n.on ? lamp_light(n) : s.quiet, n.on ? lamp_handle(n) : s.soft);
   if (lv_slider_get_value(slider) != n.raw) lv_slider_set_value(slider, n.raw, LV_ANIM_OFF);
   slide_bare(slider, n.on && !n.told);
   lamp_say(n, n.raw);
@@ -1906,3 +1909,115 @@ def guard(folder):
 
     edit('alarm_panel_lvgl.h', card)
     edit('card_kinds_lvgl.h', lambda t: swap(t, '     .build = render_alarm_detail,\n', '     .build = render_guard_detail,\n'))
+
+# What the settings page has on the AirCard beside Tessera's own rows: the theme, and the words of its own page.
+THEME = '''
+// ---- the theme (outputs/AirCard770S-Tessera/rail.py): Auto is light by day and dark after sunset
+constexpr Row named(Row row, const Own *own) {
+  row.own = own;
+  return row;
+}
+inline constexpr const char *THEMES[] = {"Auto", "Light", "Dark"};
+inline constexpr Own theme_words{.words = "Theme"}, board_words{.words = "AirCard"}, about_words{.words = "About"}, version_words{.words = "Version"};
+inline std::string (*version_text)() = nullptr;
+inline int32_t theme_choice = 0;
+inline void (*keep_theme)(int32_t) = nullptr;
+inline int after_sunset = -1;  // -1: not known yet, and the look stays as it is
+inline void follow_theme() {
+  static int seen = -1;
+  const int now = dark_mode != 0;
+  if (seen >= 0 && now != seen) {  // the Dark mode switch in Home Assistant was used: that is a choice as well
+    theme_choice = now ? 2 : 1;
+    if (keep_theme) keep_theme(theme_choice);
+  }
+  const int want = theme_choice == 1 ? 0 : theme_choice == 2 ? 1 : after_sunset;
+  if (want >= 0 && want != now) set("dark_mode", want);
+  seen = dark_mode != 0;
+}
+inline void choose_theme(int32_t choice) {
+  follow_theme();
+  theme_choice = std::clamp<int32_t>(choice, 0, 2);
+  if (keep_theme) keep_theme(theme_choice);
+  follow_theme();
+}
+
+'''
+
+
+def preferences(folder):
+    """The settings page: the theme in place of Dark mode, and the parts that do something on a screen with a rail."""
+    path = folder / 'tile_tap_lvgl.h'  # the gear in the corner of the home page's sky
+    text = swap(path.read_text(), '  if (own) button_view::pressed(w.index, held);\n', '''  lv_point_t at;
+  lv_area_t card;
+  lv_obj_get_coords(w.tile, &card);
+  if (!held && tile.domain() == Domain::WEATHER && tile.display == "sky" && finger_at(at) && at.x > card.x2 - 48 && at.y < card.y1 + 46) {
+    if ((!settings_screen::may_open || settings_screen::may_open()) && take_tap(w, tile)) settings_screen::open();
+    return;
+  }
+  if (own) button_view::pressed(w.index, held);
+''')
+    path.unlink()
+    path.write_text(text)
+    path = folder / 'settings_screen.cpp'  # cards without an outline, icons on the tiles' rounded squares
+    text = path.read_text()
+    text = swap(text, 'const int line = theme::hairline(), h = piece.count', 'const int line = 0, h = piece.count')
+    text = swap(text, 's.m.radius - theme::hairline()', 's.m.radius')
+    text = swap(text, '''  const int size = v.s.m.disc;
+''', '''  using namespace theme::material;
+  const int size = v.s.m.disc;
+  const Hue &tone = hue(v.row->tone == Tone::display ? YELLOW : v.row->tone == Tone::standby ? BLUE : v.row->tone == Tone::extras ? MINT
+                        : v.row->tone == Tone::screen ? GRAY : PURPLE);
+''')
+    text = swap(text, '''                                .ground = disc_role(v.row->tone),
+                                .radius = LV_RADIUS_CIRCLE,
+''', '''                                .ground = tone.tile,
+                                .radius = size * 10 / 32,
+''')
+    text = swap(text, 'kit::words(disc, v.row->icon, {.font = glyphs(), .ink = theme::ON_ACCENT})', 'kit::words(disc, v.row->icon, {.font = glyphs(), .ink = tone.words})')
+    path.unlink()
+    path.write_text(text)
+    path = folder / 'settings_screen.h'
+    text = path.read_text()
+    text = swap(text, '  r.line = theme::hairline();\n', '  r.line = 0;\n')
+    # A name is never cut: each part of Standby & night is a card of its own, so its brightness needs no second word.
+    text = swap(text, '    group(screen_text::txt::settings_standby),\n', '')
+    text = swap(text, '    group(screen_text::txt::settings_night),\n', '    group(),\n')
+    for name in ('standby', 'night'):
+        text = swap(text, f'    number(\n        screen_text::txt::settings_{name}_brightness,', '    number(\n        screen_text::txt::settings_brightness,')
+    # About: where it is, what it talks to and what it runs, then the two that take the screen away for a while.
+    start = text.index('inline constexpr Row about_rows[] = {'); stop = text.index('    action(\n        screen_text::txt::settings_calibrate_touch', start)
+    text = text[:start] + '''inline constexpr Row about_rows[] = {
+    info(screen_text::txt::settings_address, [] { return address_text ? address_text() : std::string(); }),
+    info(screen_text::txt::settings_wifi, [] { return wifi_text ? wifi_text() : std::string(); }),
+    info(screen_text::txt::settings_home_assistant, [] { return link_text ? link_text() : std::string(); }),
+    named(info(NO_TEXT, [] { return version_text ? version_text() : std::string(); }), &version_words),
+    group(),
+''' + text[stop:]
+    text = body(text, 'inline Facts screen_facts() {', '''inline Facts screen_facts() {
+  const std::string version = version_text ? version_text() : "";
+  return {{"Version " + version, version}};
+}''')
+    text = swap(text, 'std::size(about_rows), 0, nullptr, screen_facts}', 'std::size(about_rows), 0, about_words.words, screen_facts}')
+    text = swap(text, 'inline bool has_board_rows() {', 'inline Facts (*board_facts)() = nullptr;\ninline bool has_board_rows() {')
+    head = '// ------------------------------------------------------------------ the pages\n'
+    text = swap(text, head, head + THEME.lstrip('\n'))
+    text = swap(text, '''    toggle(
+        screen_text::txt::settings_dark_mode, []() -> int32_t { return dark_mode; },
+        [](int32_t value) { set("dark_mode", value); }),
+''', '''    named(choice(NO_TEXT, []() -> int32_t { return theme_choice; }, choose_theme, THEMES, 3), &theme_words),
+''')
+    text = swap(text, '  if (dark_mode) facts.push_back({screen_text::tr(screen_text::txt::settings_dark_mode), ""});\n',
+                '  facts.push_back({std::string("Theme ") + THEMES[theme_choice], ""});\n')
+    # Page buttons, the home key and turning past the last page belong to the bars the rail replaced. What is left of
+    # Navigation, going back Home, stands under Standby & night (build.py).
+    start = text.index('inline constexpr Row menu_rows[] = {'); stop = text.index('};\n', start)
+    text = text[:start] + '''inline constexpr Row menu_rows[] = {
+    page_row(screen_text::txt::settings_display, "\\U000F05A8", 1, Tone::display),
+    page_row(screen_text::txt::settings_standby_night, "\\U000F0594", 2, Tone::standby, [] { return can_standby; }),
+    named(page_row(screen_text::txt::settings_extras, "\\U000F0493", BOARD_PAGE, Tone::extras, has_board_rows), &board_words),
+    named(page_row(screen_text::txt::settings_this_screen, "\\U000F02FD", 4, Tone::screen), &about_words),
+    page_row(screen_text::txt::settings_plugins, "\\U000F0A66", PLUGINS_PAGE, Tone::plugins, has_plugin_pages),
+''' + text[stop:]
+    text = swap(text, '    board.rows = board_rows.data();\n', '    board.words = board_words.words;\n    board.facts = board_facts;\n    board.rows = board_rows.data();\n')
+    path.unlink()
+    path.write_text(text)

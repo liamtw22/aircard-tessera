@@ -34,6 +34,8 @@ float battery_level();
 int battery_charging();
 int battery_problem();
 std::string power_source();
+/// "87%, charging" for the settings page.
+std::string battery_line();
 std::string sim_card();
 int mobile_radio();
 void mobile_radio(bool on);
@@ -61,6 +63,8 @@ template<typename Link> void fill_link(Link &link) {
 /// The finger on the side rail: the row it is on now, or -1; and the row where one was lifted since the last question.
 int rail_finger();
 int rail_tap();
+/// Off altogether, not just dimmed: touches count for nothing then.
+void screen_is_off(bool off);
 
 /// The kernel's input_event as a 32-bit Linux 3.0 writes it. musl's own struct has 64-bit time and would not match.
 struct KernelEvent {
@@ -112,7 +116,7 @@ class EvdevTouch final : public touchscreen::Touchscreen {
  protected:
   int fd_{-1};
   int16_t x_{0}, y_{0};
-  bool down_{false}, tapped_{false}, on_rail_{false}, landed_{false};
+  bool down_{false}, tapped_{false}, on_rail_{false}, landed_{false}, deaf_{false};
   float c_[6]{1, 0, 0, 0, 1, 0};
 };
 #endif
@@ -125,14 +129,15 @@ class Backlight final : public Component, public output::FloatOutput {
 
  protected:
   void light_();
+  int wanted_() const;
   int level_{-1};  // what the light should be, 0 to 255
   uint32_t looked_{0};
 };
 
-class Led final : public Component, public output::FloatOutput {
+class Led final : public Component, public output::BinaryOutput {
  public:
   void setup() override;
-  void write_state(float state) override;
+  void write_state(bool on) override;
 };
 #endif
 
@@ -141,9 +146,12 @@ class PowerKey final : public Component, public binary_sensor::BinarySensor {
  public:
   void setup() override;
   void loop() override;
+  void off_when_let_go();
 
  protected:
   int fd_{-1};
+  uint32_t down_at_{0};
+  bool gone_{false};
 };
 #endif
 

@@ -6,13 +6,14 @@ from esphome.const import CONF_ID
 from . import aircard_ns
 
 
-def part(name):
-    return output.FLOAT_OUTPUT_SCHEMA.extend(
-        {cv.Required(CONF_ID): cv.declare_id(aircard_ns.class_(name, output.FloatOutput, cg.Component))}
-    ).extend(cv.COMPONENT_SCHEMA)
+def part(name, schema, kind):
+    return schema.extend({cv.Required(CONF_ID): cv.declare_id(aircard_ns.class_(name, kind, cg.Component))}).extend(cv.COMPONENT_SCHEMA)
 
 
-CONFIG_SCHEMA = cv.typed_schema({"backlight": part("Backlight"), "led": part("Led")}, default_type="backlight")
+CONFIG_SCHEMA = cv.typed_schema({
+    "backlight": part("Backlight", output.FLOAT_OUTPUT_SCHEMA, output.FloatOutput),
+    "led": part("Led", output.BINARY_OUTPUT_SCHEMA, output.BinaryOutput),
+}, default_type="backlight")
 
 
 async def to_code(config):

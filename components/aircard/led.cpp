@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -27,7 +26,7 @@ namespace esphome::aircard {
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 static const char *const LED = "0x051";
-static constexpr int SINK = 0xA0, SINK_BITS = 0xE0, LIT = 1;
+static constexpr int SINK = 0xA0, SINK_BITS = 0xE0, FULL = 7 << 2, LIT = 1;  // other strengths look the same
 static constexpr milliseconds PERIOD{5000}, BLINK{500}, EARLY{60}, LATE{100};
 static std::atomic<int> led_wanted{SINK};
 
@@ -62,6 +61,7 @@ static void hold_led() {
   int mine = -1, failed = 0;
   bool known = false;  // when the modem writes
   auto lit = Clock::now(), heard = lit;
+  Clock::time_point out{};  // its last write that put the LED out
   while (true) {
     // The address is set and read back before every look and every write, so a value never lands in another register.
     const int value = put(addr, LED) && get(addr) == led ? get(data) : -1;
@@ -73,11 +73,18 @@ static void hold_led() {
     failed = 0;
     const auto now = Clock::now();
     if (mine >= 0 && value != mine) {  // the modem's hand
-      // It lights the LED once in a round and puts it out twice, half a second and a second later. Only the first tells
-      // where in the round this is.
+      // It lights the LED once in a round and puts it out twice, half a second and a second later. The first tells where
+      // in the round this is, and so does the third, half a second after the second: while the LED is on here the first
+      // does not show, having the same value.
       if (value & LIT) {
         lit = now;
         known = true;
+      } else {
+        if (now - out >= BLINK - LATE && now - out <= BLINK + LATE) {
+          lit = now - 2 * BLINK;
+          known = true;
+        }
+        out = now;
       }
       heard = now;
     }
@@ -109,10 +116,7 @@ static void hold_led() {
 
 void Led::setup() { std::thread(hold_led).detach(); }
 
-void Led::write_state(float state) {
-  const int step = std::min(std::max(static_cast<int>(std::ceil(state * 8.0f)) - 1, 0), 7);
-  led_wanted = state <= 0.0f ? SINK : SINK | step << 2 | LIT;
-}
+void Led::write_state(bool on) { led_wanted = on ? SINK | FULL | LIT : SINK; }
 
 }  // namespace esphome::aircard
 #endif
