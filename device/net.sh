@@ -25,12 +25,15 @@ fi
 # The mobile link sits on 192.168.1.x with a default route, which would swallow the home network's traffic.
 ifconfig rmnet0 0.0.0.0 2>/dev/null
 ifconfig $I up; mkdir -p /var/run/wpa_supplicant
-for D in ar6003 wext; do
-  wpa_supplicant -B -D$D -i$I -c$T/wifi.conf -P/tmp/wpa.pid > /tmp/wpa.log 2>&1 && break
+# Our own wpa_supplicant first, then AT&T's from 2011, each for 20 seconds.
+IN=; for TRY in "$T/wifi wext" "/usr/sbin ar6003" "/usr/sbin wext"; do
+  P=${TRY% *}; D=${TRY#* }; [ -x $P/wpa_supplicant ] || continue
+  $P/wpa_supplicant -B -D$D -i$I -c$T/wifi.conf -P/tmp/wpa.pid > /tmp/wpa.log 2>&1 || continue
+  N=0; while [ $N -lt 20 ]; do
+    $P/wpa_cli -i$I status 2>/dev/null | grep -q "wpa_state=COMPLETED" && { IN=yes; break 2; }; sleep 1; N=$((N+1)); done
+  WHY=$($P/wpa_cli -i$I status 2>/dev/null | grep wpa_state); kill $(cat /tmp/wpa.pid) 2>/dev/null; sleep 1
 done
-N=0; while [ $N -lt 20 ]; do
-  wpa_cli -i$I status 2>/dev/null | grep -q "wpa_state=COMPLETED" && break; sleep 1; N=$((N+1)); done
-[ $N -lt 20 ] || { echo "Did not join: $(wpa_cli -i$I status 2>/dev/null | grep wpa_state). Check the name and password."; exit 1; }
+[ -n "$IN" ] || { echo "Did not join: $WHY. Check the name and password."; exit 1; }
 udhcpc -i $I -s $T/dhcp.script -p /tmp/dhcp.pid -b -t 8 -T 2 > /tmp/dhcp.log 2>&1
 A=$(ifconfig $I | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p')
-[ -n "$A" ] && echo "Joined with $D, address $A" || { echo "Joined, but the network gave no address"; exit 1; }
+[ -n "$A" ] && echo "Joined with $P/wpa_supplicant ($D), address $A" || { echo "Joined, but the network gave no address"; exit 1; }

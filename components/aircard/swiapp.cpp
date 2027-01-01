@@ -17,8 +17,12 @@
 // " [BatPercentInt] - 99" and " [BatStatus] - Charging". This runs on a thread of its own: at boot swiapp may not
 // answer yet, and the screen must not wait for it. BatPercentInt is the gauge's percentage. BatPercent is the one for
 // AT&T's screen, which still says 100 when the gauge is lower.
+//
+// Where our own keeper looks after the battery there is no swiapp, and "dx" stays silent. The keeper leaves lines such as
+// "percent=55" in /tmp/battery every 5 seconds; they are turned into the same names here.
 namespace esphome::aircard {
 
+static constexpr const char *KEEPER = "pidof keeper >/dev/null 2>&1 && [ -s /tmp/battery ] && { cat /tmp/battery; cat /sys/devices/platform/msm_otg/chg_type; }";
 static constexpr const char *GROUPS = "for g in battery board wwan; do timeout -t 5 dx $g </dev/null; done 2>/dev/null; "
                                       "echo \" [DeviceTemperature] - $(timeout -t 5 dx general.DeviceTemperature </dev/null 2>/dev/null)\"";
 static std::mutex lock;
@@ -95,11 +99,30 @@ static void read_reason() {
   reason = found;
 }
 
+/// What the keeper says, under the names of "dx battery". False without a keeper.
+static bool ask_keeper(std::map<std::string, std::string> &now) {
+  std::map<std::string, std::string> said;
+  run(KEEPER, [](const char *line, void *to) {
+    const char *is = std::strchr(line, '=');
+    (*static_cast<std::map<std::string, std::string> *>(to))[is != nullptr ? std::string(line, is) : "cable"] = is != nullptr ? is + 1 : line;
+  }, &said);
+  if (said.count("percent") == 0)
+    return false;
+  const std::string why = said["why"];
+  const bool heat = why == "too warm" || why == "too cold", power = said["power"] == "1";
+  now = {{"BatPercentInt", said["percent"]}, {"BatVoltage", said["mv"]}, {"BatAvgCurr", said["ma"]}, {"BatTemp", said["temperature"]},
+         {"BatStatus", said["state"] == "charging" || said["state"] == "careful" ? "Charging" : "Not charging"},
+         {"BatFault", said["state"] == "fault" ? "Fault" : "NoErrors"}, {"BatState", why.empty() || heat ? "Normal" : why},
+         {"BatTempState", heat ? why : "Normal"}, {"BatChgSrc", power ? "USB" : "None"},
+         {"UsbChgType", said["cable"].find("DCP") != std::string::npos ? "Wall" : said["cable"].find("SDP") != std::string::npos ? "Port" : ""}};
+  return true;
+}
+
 static void read_all() {
   read_reason();
   for (int round = 0;; round++) {
     std::map<std::string, std::string> now;
-    run(GROUPS, [](const char *line, void *to) {
+    if (!ask_keeper(now)) run(GROUPS, [](const char *line, void *to) {
       const char *name = std::strstr(line, " ["), *end = std::strstr(line, "] - ");
       if (name != nullptr && end != nullptr && end[4] != 0 && std::strncmp(end + 4, "Error", 5) != 0)
         (*static_cast<std::map<std::string, std::string> *>(to))[std::string(name + 2, end)] = end + 4;
@@ -211,6 +234,15 @@ float free_memory() {
     std::fclose(f);
   }
   return total > 0 ? total / 1024.0f : NAN;
+}
+
+void start_again() {
+  for (int i = 3; i < 1024; i++)  // the sockets and the input of this run
+    close(i);
+  char name[] = "tessera";
+  char *const words[] = {name, nullptr};
+  execv("/proc/self/exe", words);
+  std::_Exit(0);  // boot.sh starts it then
 }
 
 void power_off() {

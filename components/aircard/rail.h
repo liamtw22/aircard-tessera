@@ -1,6 +1,6 @@
 #pragma once
-// The side rail: the pages as icons in a strip at the left of the glass. Tessera does not know about it. Its screen is
-// the rest of the glass (FbDisplay's `left`), so its cards and popups fit beside the rail and never cover it.
+// The side rail: the pages as icons in a strip at the left of the glass, or in a bar at its foot when the AirCard stands
+// up. Tessera does not know about it. Its screen is the rest of the glass, so its cards and popups never cover the rail.
 #ifdef USE_HOST
 #include "aircard.h"
 #include "esphome/components/font/font.h"
@@ -12,6 +12,7 @@ struct RailState {
   int page = -1;      // the page on the glass
   bool card = false;  // a popup is open: the page's own icon is the way back
   bool dark = true;
+  int degrees = 0;    // how the AirCard is turned
   std::vector<std::string> icons;  // one glyph per page
   std::vector<uint32_t> tones;     // and its colour, 0 for the usual one
   bool operator==(const RailState &) const = default;
@@ -32,10 +33,10 @@ class Rail final : public display::Display {
   int held() const;
 
  protected:
-  int get_width_internal() override { return FbDisplay::RAIL; }
-  int get_height_internal() override { return HEIGHT; }
+  int get_width_internal() override { return this->screen_->upright() ? HEIGHT : FbDisplay::RAIL; }
+  int get_height_internal() override { return this->screen_->upright() ? FbDisplay::RAIL : HEIGHT; }
   void draw_();
-  void key_(int index, int top, int height);
+  void key_(int index, int x0, int y0, int w, int h);
   FbDisplay *screen_{nullptr};
   font::Font *icons_{nullptr};
   RailState state_;

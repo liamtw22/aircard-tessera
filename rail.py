@@ -267,7 +267,11 @@ inline std::vector<uint32_t> rail_tones() {
 '''
 
 
-GLANCE = '''// A single tile of the home page (outputs/AirCard770S-Tessera/rail.py): the icon at the left, a small name over what the
+GLANCE = '''// Standing up (rail.py): what a card's side edge has more than its upper one, so that all four are the same.
+inline int upright_edge(const Widgets &w) {
+  return std::max<int>(0, lv_obj_get_style_space_left(w.tile, LV_PART_MAIN) - lv_obj_get_style_space_top(w.tile, LV_PART_MAIN));
+}
+// A single tile of the home page (outputs/AirCard770S-Tessera/rail.py): the icon at the left, a small name over what the
 // tile is there for, as large as there is room.
 inline std::string glance_text(const Tile &t, const std::string &line) {
   if (!fresh() || !t.available()) return line;
@@ -285,12 +289,14 @@ inline void layout_glance(Widgets &w, const Tile &t, const TileLine &line, CardR
   hide_panel(w);
   hide_extra(w);
   set_hidden(w.unit, true);
-  const int circle = std::min(room.height, 38), x = circle + 8, width = std::max(1, room.width - x);
+  const bool tall = standing_up && room.height >= 48;  // what it says beside the icon, and the name under both
+  const int edge = tall ? upright_edge(w) : 0, circle = tall ? 32 : std::min(room.height, 38), x = circle + 8, width = std::max(1, room.width - x);
   set_hidden(w.circle, false);
-  kit::place(w.circle, {0, (room.height - circle) / 2, circle, circle});
+  const int circle_y = tall ? edge : (room.height - circle) / 2;
+  kit::place(w.circle, {0, circle_y, circle, circle});
   set_font(w.icon, w.icon_font);
   center_icon(w.icon);
-  tile_picture_place(w, t, circle, 0, (room.height - circle) / 2);
+  tile_picture_place(w, t, circle, 0, circle_y);
   const std::string text = glance_text(t, line.text);
   const lv_font_t *face = w.title_font;
   for (const lv_font_t *f : {watch_value_font, watch_font})
@@ -300,6 +306,16 @@ inline void layout_glance(Widgets &w, const Tile &t, const TileLine &line, CardR
     }
   const lv_font_t *name = w.value_font;
   const int name_h = lv_font_get_line_height(name), text_h = lv_font_get_line_height(face);
+  if (tall) {
+    set_font(w.title, name);
+    set_text_align(w.title, LV_TEXT_ALIGN_LEFT);
+    kit::place(w.title, {1, room.height - edge - name_h + name->base_line, room.width - 1, name_h});
+    set_font(w.value, face);
+    set_text_align(w.value, LV_TEXT_ALIGN_RIGHT);
+    kit::place(w.value, {x, edge + (circle - text_h + face->base_line / 2) / 2, width, text_h});
+    label(w.value, text);
+    return;
+  }
   const int top = (room.height - name_h - text_h + face->base_line / 2) / 2;
   set_font(w.title, name);
   set_text_align(w.title, LV_TEXT_ALIGN_LEFT);
@@ -337,7 +353,7 @@ inline const lv_font_t *sky_time_font = nullptr, *sky_degrees_font = nullptr;
     for (size_t s = 0; model.configured && s < grid.slots() && s < shown.size(); ++s)
       if (shown[s] < model.count) last |= s / grid.columns + (model.tiles[shown[s]].full ? 4 : model.tiles[shown[s]].row_span()) > 3;
     std::array<int32_t, 4> rows;
-    for (int r = 0; r < 4; ++r) rows[r] = sky ? LV_GRID_FR((r < 2 ? 4 : 5)) : r < 3 || last ? LV_GRID_FR(1) : 0;
+    for (int r = 0; r < 4; ++r) rows[r] = sky ? LV_GRID_FR((standing_up ? r < 2 ? 50 : 70 : r < 2 ? 4 : 5)) : r < 3 || last ? LV_GRID_FR(1) : 0;
     if (!std::equal(rows.begin(), rows.end(), grid_rows_dsc.begin())) {
       std::copy(rows.begin(), rows.end(), grid_rows_dsc.begin());
       lv_obj_set_grid_dsc_array(tile_grid, grid_columns_dsc.data(), grid_rows_dsc.data());
@@ -561,7 +577,7 @@ inline lv_obj_t *pill(const Rect &at, const char *icon, const std::string &words
 constexpr int BIG_X = 6, BIG_Y = 44, BIG_PAD = 10;
 inline Rect big_card(const CardPage &page, const Shade &s) {
   opened.placed = true;
-  const Rect at{BIG_X, BIG_Y, page.width - 2 * BIG_X, page.height - BIG_X - BIG_Y};
+  const Rect at{BIG_X, BIG_Y, page.width - 2 * BIG_X, page.height - (standing_up ? 0 : BIG_X) - BIG_Y};
   lv_obj_remove_flag(kit::box(detail_root, {at, s.ground, 20}), LV_OBJ_FLAG_CLICKABLE);
   return {at.x + BIG_PAD, at.y + BIG_PAD, at.w - 2 * BIG_PAD, at.h - 2 * BIG_PAD};
 }
@@ -1096,8 +1112,25 @@ inline void layout_lamp(Widgets &w, const Tile &t, const CardForm &form, const T
   }
   fit_line(w, t, line, wide);
 }
+// Standing up a single card is too narrow for a name beside an icon: the name has the whole width, and the icon stands
+// under it at the right.
+inline void layout_upright(Widgets &w, const Tile &t, const CardForm &form, const TileLine &line, CardRoom room) {
+  layout_row(w, t, form, line, room);
+  const int edge = upright_edge(w), title_h = line_height(w.title), value_h = line_height(w.value);
+  const int circle = std::clamp(room.height - 2 * edge - title_h - 1, 26, 34), x = room.width - circle, y = room.height - edge - circle;
+  lv_obj_set_size(w.circle, circle, circle);
+  lv_obj_set_pos(w.circle, x, y);
+  tile_picture_place(w, t, circle, x, y);
+  const int top = edge - 1, under = top + title_h + head_gap(), wide = under + value_h > y ? x - 4 : room.width - 1;
+  lv_obj_set_pos(w.title, 1, top);
+  lv_obj_set_width(w.title, room.width - 1);
+  lv_obj_set_pos(w.value, 1, under);
+  lv_obj_set_width(w.value, wide);
+  fit_line(w, t, line, wide);
+}
 inline void layout_row(Widgets &w, const Tile &t, const CardForm &form, const TileLine &line, CardRoom room) {
-'''), '  layout_row(w, t, form, line, room);\n}\n}  // namespace runtime_tiles', '''  if (t.domain() == Domain::LIGHT && !form.slider && !form.graph && !form.panel) return layout_lamp(w, t, form, line, room);
+'''), '  layout_row(w, t, form, line, room);\n}\n}  // namespace runtime_tiles', '''  if (standing_up && !w.wide && !form.slider && !form.graph && !form.panel) return layout_upright(w, t, form, line, room);
+  if (t.domain() == Domain::LIGHT && !form.slider && !form.graph && !form.panel) return layout_lamp(w, t, form, line, room);
   layout_row(w, t, form, line, room);
 }
 }  // namespace runtime_tiles'''))
@@ -1201,9 +1234,11 @@ inline void render_warmth_detail(const CardPage &page) {
   const bool off = tile_controls::climate_off(t), away = !fresh() || !t.available();
   const Shade s = shade_of(warmth_hue(t));
   const Rect in = big_card(page, s);
-  const int foot = 42, step = 56, head = 48, gap = (in.h - foot - step - head) / 2;
   const lv_font_t *huge = sky_time_font ? sky_time_font : climate_setpoint_face(&t), *big = watch_value_font ? watch_value_font : detail_font,
                   *text = control_font ? control_font : detail_font, *small = label_font ? label_font : small_font;
+  // Standing up there is no room for words between the temperature and two keys: they have a line of their own there.
+  const bool low = standing_up && blows;
+  const int foot = 42, step = 56, head = 48, words = low ? lv_font_get_line_height(text) + 2 : 0, gap = (in.h - foot - step - head - words) / 2;
 
   // How warm it is, what the thermostat does about it, and its power key.
   const std::string now = warmth_now(t);
@@ -1214,8 +1249,14 @@ inline void render_warmth_detail(const CardPage &page) {
                            : t.extra().hvac_action.empty() ? tile_controls::state_mode_text(t)
                                                            : std::string(tile_controls::climate_action_text(t.extra().hvac_action));
   const int line = lv_font_get_line_height(text), under = lv_font_get_line_height(small), y = in.y + (head - line - (off ? 0 : under)) / 2;
-  kit::words(detail_root, says, {.x = at, .y = y, .w = room, .font = text_width(says, text) <= room ? text : small, .ink = s.words});
-  card_bind(kit::words(detail_root, "", {.x = at, .y = y + line, .w = room, .font = small, .ink = s.soft}), t, warmth_goal_paint);
+  if (low) {
+    const int does_w = text_width(says, text) + 2, does_y = in.y + head + 2;
+    kit::words(detail_root, says, {.x = in.x + 4, .y = does_y, .w = does_w, .font = text, .ink = s.words});
+    card_bind(kit::words(detail_root, "", {.x = in.x + 4 + does_w + 4, .y = does_y + line - text->base_line - under + small->base_line, .w = in.w - does_w - 8, .font = small, .ink = s.soft}), t, warmth_goal_paint);
+  } else {
+    kit::words(detail_root, says, {.x = at, .y = y, .w = room, .font = text_width(says, text) <= room ? text : small, .ink = s.words});
+    card_bind(kit::words(detail_root, "", {.x = at, .y = y + line, .w = room, .font = small, .ink = s.soft}), t, warmth_goal_paint);
+  }
   if (std::find(all.begin(), all.end(), "off") != all.end() || tile_controls::climate_power(t) != tile_controls::ClimatePower::NONE)
     card_key({.at = {in.right() - key, in.y + (head - key) / 2, key, key}, .icon = "\\U000F0425", .font = lamp_icon_font ? lamp_icon_font : tile_icon_font(),
               .tone = off ? s.plain() : s.chosen(), .radius = 14}, {warmth_power, 0, When::WISH});
@@ -1224,7 +1265,7 @@ inline void render_warmth_detail(const CardPage &page) {
               .tone = warmth_fan_runs(fan) ? s.chosen() : s.plain(), .radius = 14}, {warmth_fan_tap, 0, When::WISH});
 
   // What it is set to, between the keys that change it.
-  const int row = in.y + head + gap, side = 70, mid = in.w - 2 * side - 2 * JOINED_GAP;
+  const int row = in.y + head + words + gap, side = 70, mid = in.w - 2 * side - 2 * JOINED_GAP;
   const lv_font_t *icons = lamp_icon_font ? lamp_icon_font : tile_icon_font();
   const auto step_key = [&](int i, const char *icon, int way) {
     auto *o = joined_key({i ? in.right() - side : in.x, row, side, step}, i ? 2 : 0, 3, s.plain(), {climate_step, way, When::SERIES, true, climate_hold});
@@ -1473,7 +1514,7 @@ inline void render_outlook_detail(const CardPage &page) {
   const bool known = fresh() && t.available();
   const lv_font_t *small = small_font ? small_font : detail_font, *text = label_font ? label_font : detail_font,
                   *mini = mini_icon_font ? mini_icon_font : text, *digits = sky_time_font ? sky_time_font : text;
-  const int left = 6, w = page.width - 2 * left, gap = 8, bottom = page.height - 6, foot = 66, top = 44, strip = 46, side = 14;
+  const int left = 6, w = page.width - 2 * left, gap = 8, bottom = page.height - (standing_up ? 0 : 6), foot = 66, top = 44, strip = 46, side = 14;
   // The hours from this one on: Home Assistant's forecast can still begin with one that is over.
   const auto clock = now_time ? now_time() : esphome::ESPTime{};
   int first = 0;
@@ -2021,3 +2062,38 @@ def preferences(folder):
     text = swap(text, '    board.rows = board_rows.data();\n', '    board.words = board_words.words;\n    board.facts = board_facts;\n    board.rows = board_rows.data();\n')
     path.unlink()
     path.write_text(text)
+
+
+def stand(folder):
+    """Standing up. Tessera stands a screen that is not square up with a layout of its own; here the same layout serves
+    both ways, so the app is told of none of it and the Rotation setting has all four quarters."""
+    def edit(name, *pairs):
+        path = folder / name
+        text = path.read_text()
+        for old, new in pairs:
+            text = swap(text, old, new)
+        path.unlink()
+        path.write_text(text)
+
+    # The rail has the home key and the page's icon. Tessera's own bar, with its mark and a touch area, stays undrawn.
+    edit('top_bar_lvgl.h', ('  draw_header(ha_connected() && feed_alive());\n', ''))
+    edit('runtime_model.h', ('inline bool canvas_upright = false;\n', '''inline bool canvas_upright = false;
+// The AirCard stands up (outputs/AirCard770S-Tessera/rail.py). The layout and its grid stay those of lying down.
+inline bool standing_up = false;
+'''), ('  canvas_upright = canvas_height > canvas_width;\n', '  standing_up = canvas_height > canvas_width;\n'))
+    edit('stored_settings_lvgl.h', ('// When the screen was asked to hang the other way, 0 for never', '''// The Rotation setting as it was kept, before the settings are loaded.
+inline int kept_turn() {
+  auto kept = esphome::global_preferences->make_preference<uint32_t>(0x524F5431);
+  uint32_t turn = 0;
+  return kept.load(&turn) && turn <= 270 && turn % 90 == 0 ? static_cast<int>(turn) : 0;
+}
+// When the screen was asked to hang the other way, 0 for never'''), ('inline uint32_t turn_restart_at = 0;\n', '''inline uint32_t turn_restart_at = 0;
+inline void stand_other_way() {  // the setting is kept by then (settings_screen::store)
+  if (!turn_restart_at) turn_restart_at = std::max<uint32_t>(1, esphome::millis());
+}
+'''))
+    # Standing up the tiles end where the bar starts, which keeps the edge itself.
+    edit('tile_grid_lvgl.h', ('canvas_h - lv_obj_get_y(container) - page_bar_height);', 'canvas_h - lv_obj_get_y(container) - (standing_up ? 0 : page_bar_height));'))
+    edit('place_page_lvgl.h', ('lv_obj_get_y(tile_grid) - foot_height(applied_foot);', 'lv_obj_get_y(tile_grid) - (standing_up ? 0 : foot_height(applied_foot));'))
+    edit('tick_lvgl.h', ('  turn_restart_at = 0;\n  esphome::App.safe_reboot();\n', '  turn_restart_at = 0;\n  persist_settings();\n  esphome::global_preferences->sync();\n  esphome::aircard::start_again();\n'))
+    edit('runtime_tiles.h', ('#pragma once\n', '#pragma once\n#include "esphome/components/aircard/aircard.h"\n'))

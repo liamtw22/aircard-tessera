@@ -45,6 +45,8 @@ Packages from here only accept updates signed with this project's key. For your 
 - The power button switches the screen off and on. While it is off a touch does nothing, so it stays off in a pocket; a screen that dimmed by itself lights at a touch. Held for 1.5 seconds it asks, held for 5.5 the screen goes dark, and the AirCard switches off when it is let go.
 - Settings: the gear on the home page's sky, or the first button of the rail held. Theme is Auto (light by day, dark after sunset, by `sun.sun` in Home Assistant), Light or Dark. The rows
   come from Tessera's own page, `preferences()` in `rail.py` and `BOOT_BOARD_SETTINGS` in the board file.
+- Rotation (Settings, Display) has all four quarters. Standing up, the rail is a bar at the foot and the pages keep their tiles. A quarter turn starts the program again,
+  since Tessera measures the glass only then. The AirCard has no motion sensor, so it does not turn by itself.
 - The LED is off, on or blinking, and off to begin with.
 - The modem's own processor blinks the LED every five seconds. `led.cpp` puts the wanted value back within milliseconds. It writes register 0x051 of the
   power chip and no other: writing its neighbour 0x055 switched the AirCard off.

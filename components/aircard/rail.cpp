@@ -23,10 +23,9 @@ static Color mix(uint32_t under, uint32_t over, float share) {
   return Color(part(16), part(8), part(0));
 }
 
-void Rail::key_(int index, int top, int height) {
+void Rail::key_(int index, int x0, int y0, int w, int h) {
   const Look &look = this->state_.dark ? DARK : LIGHT;
   const bool here = index == this->state_.page, back = here && this->state_.card, held = index == this->shown_held_;
-  const int x0 = EDGE, y0 = top, w = FbDisplay::RAIL - 2 * EDGE, h = height;
   uint32_t patch = back ? look.back : here ? look.patch : look.page;
   if (held && !here)
     patch = this->state_.dark ? 0x24252E : 0xE2E1ED;
@@ -48,11 +47,18 @@ void Rail::key_(int index, int top, int height) {
 
 void Rail::draw_() {
   const Look &look = this->state_.dark ? DARK : LIGHT;
-  this->filled_rectangle(0, 0, FbDisplay::RAIL, HEIGHT, mix(look.page, look.page, 0));
+  this->filled_rectangle(0, 0, this->get_width(), this->get_height(), mix(look.page, look.page, 0));
   const int keys = std::min<int>(this->state_.icons.size(), MOST);
+  const int thick = FbDisplay::RAIL - 2 * EDGE;
+  if (this->screen_->upright()) {  // the same share of the width for each, its patch in the middle of it
+    const int room = HEIGHT - 2 * EDGE, wide = std::min(room / std::max(keys, 1), thick);
+    for (int i = 0; i < keys; i++)
+      this->key_(i, EDGE + (room * (2 * i + 1) / keys - wide) / 2, EDGE, wide, thick);
+    return;
+  }
   const int room = HEIGHT - 2 * EDGE + GAP;
   for (int i = 0; i < keys; i++)
-    this->key_(i, EDGE + room * i / keys, room / keys - GAP);
+    this->key_(i, EDGE, EDGE + room * i / keys, thick, room / keys - GAP);
 }
 
 int Rail::held() const {

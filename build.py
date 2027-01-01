@@ -257,7 +257,7 @@ interval:
           }
           state.card = popup;
           state.dark = theme::screen_dark;
-          id(my_display).turn(id(screen_lvgl).get_rotation() == esphome::display::DISPLAY_ROTATION_180_DEGREES);
+          state.degrees = static_cast<int>(id(screen_lvgl).get_rotation());
           const int held = id(side_rail).held();
           if (held >= 0) rest.touch(millis());
           int key = id(side_rail).tapped();
@@ -435,6 +435,20 @@ def host_core(tree):
         text = swap(text, edge + ''.join(sides), '      radius: ${TILE_RADIUS}\n      border_width: 0\n'
                     + ''.join(side.replace('TILE_PAD', ' (TILE_PAD | int) + 1 ') for side in sides))
     text = swap(text, 'id(my_display).set_headless(true);', 'esphome::aircard::fill_link(wifi_status::host_link);')
+    # Turning a quarter (rail.stand): kept as the Rotation setting, and in force before anything measures the glass.
+    text = swap(text, 'static_cast<esphome::display::DisplayRotation>(runtime_tiles::base_turn);',
+                'static_cast<esphome::display::DisplayRotation>(runtime_tiles::kept_turn());')
+    # The display turns in the same step as LVGL: what is drawn in between would land beside its place and stay there.
+    text = swap(text, 'if (id(screen_lvgl).get_rotation() != hung) id(screen_lvgl).set_rotation(hung);',
+                'id(my_display).turn(static_cast<int>(hung));\n            if (id(screen_lvgl).get_rotation() != hung) id(screen_lvgl).set_rotation(hung);')
+    text = swap(text, '              id(screen_lvgl).set_rotation(wanted);\n',
+                '              id(my_display).turn(static_cast<int>(wanted));\n              id(screen_lvgl).set_rotation(wanted);\n')
+    text = swap(text, 'settings_screen::quarter_turns = ${PANEL_W} == ${PANEL_H};', 'settings_screen::quarter_turns = true;')
+    text = swap(text, 'options: ${ ["0°", "90°", "180°", "270°"] if PANEL_W == PANEL_H else ["0°", "180°"] }', 'options: ["0°", "90°", "180°", "270°"]')
+    text = swap(text, '            if (id(screen_lvgl).get_rotation() != wanted) {\n', '''            if ((static_cast<int>(id(screen_lvgl).get_rotation()) + static_cast<int>(wanted)) % 180) {
+              runtime_tiles::stand_other_way();
+            } else if (id(screen_lvgl).get_rotation() != wanted) {
+''')
     return swap(text, "'return {\"127.0.0.1\"};'", "'return esphome::aircard::ip_address();'")
 
 
@@ -509,6 +523,7 @@ rail.outlook(WORK / 'components' / 'smart_display')
 rail.tune(WORK / 'components' / 'smart_display')
 rail.guard(WORK / 'components' / 'smart_display')
 rail.preferences(WORK / 'components' / 'smart_display')
+rail.stand(WORK / 'components' / 'smart_display')
 if '--stock-look' not in sys.argv:
     material.look(WORK / 'components' / 'smart_display')
 config = build.config()

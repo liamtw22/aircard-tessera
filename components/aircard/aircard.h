@@ -44,6 +44,9 @@ std::string restart_reason();
 /// Megabytes, with what Linux gives back when a program asks.
 float free_memory();
 void power_off();
+/// Starts the program afresh in the same process, so that boot.sh sees no stop. For turning a quarter: everything that is
+/// measured from the glass is measured at the start.
+void start_again();
 
 /// The same in Tessera's battery_status::host_reading, which holds a made-up 76% otherwise.
 template<typename Reading> void fill_battery(Reading &reading) {
@@ -75,14 +78,16 @@ struct KernelEvent {
 
 /// RGB565 framebuffer. Rows LVGL touched are written once per main loop, as each write goes out to the panel.
 ///
-/// Tessera gets the glass without a strip at the left, which belongs to the side rail (rail.h). `turned`: the AirCard
-/// hangs upside down, so the strip is at the other end of the rows.
+/// Tessera gets the glass without a strip at the left, which belongs to the side rail (rail.h). Standing up, turned by a
+/// quarter, the same strip is the bar at the foot. `turned`: by 180 or 270 degrees, so the strip is at the other end.
 class FbDisplay final : public display::Display {
  public:
   static constexpr int RAIL = 56;
-  void turn(bool turned) { this->turned_ = turned; }
-  bool turned() const { return this->turned_; }
-  /// A pixel of the rail, seen the way the AirCard hangs.
+  void turn(int degrees) { this->degrees_ = degrees; }
+  bool turned() const { return this->degrees_ >= 180; }
+  bool upright() const { return this->degrees_ % 180 != 0; }
+  int degrees() const { return this->degrees_; }
+  /// A pixel of the rail, or of the bar at the foot, seen the way the AirCard hangs.
   void put_pixel(int x, int y, Color color);
   display::DisplayType get_display_type() override { return display::DISPLAY_TYPE_COLOR; }
   float get_setup_priority() const override { return setup_priority::HARDWARE; }
@@ -100,7 +105,7 @@ class FbDisplay final : public display::Display {
   void dirty_(int top, int bottom);
   uint16_t pixels_[HEIGHT][WIDTH]{};
   int top_{HEIGHT}, bottom_{-1}, fd_{-1};
-  bool turned_{false};
+  int degrees_{0};
 };
 
 #ifdef USE_TOUCHSCREEN

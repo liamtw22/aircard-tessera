@@ -171,10 +171,9 @@ async def hardware(home, modem):
         check(what, all(t and t[(len(t) - 1) // 2] <= 40 and t[-1] <= 200 for t in late), late)
     await stays('and stays off while the modem blinks', 3, (0, 1, 2))
     client.light_command(led, state=True)
-    check('the LED lights', await until(lambda: modem.value() == 0xBD, 1), hex(modem.value()))
+    check('the LED lights', await until(lambda: modem.value() == 0xB9, 1), hex(modem.value()))
     modem.blink.send_signal(signal.SIGUSR1)
-    # Lit, it has the very value the modem lights it with, so only the two writes that put it out can be answered.
-    await stays('and stays lit, also when the rhythm has moved', 6, (1, 2))
+    await stays('and stays lit, also when the rhythm has moved', 6, (0, 1, 2))
     client.light_command(led, state=False)
     check('it goes off', await until(lambda: modem.value() == 0xA0, 1), hex(modem.value()))
     client.light_command(led, state=True, effect='Blink')
@@ -183,7 +182,7 @@ async def hardware(home, modem):
         seen.append(modem.value())
         await asyncio.sleep(0.05)
     turns = sum(a != b for a, b in zip(seen, seen[1:]))
-    check('it blinks', 3 <= turns <= 8 and set(seen) - {-1, 0xBC} == {0xA0, 0xBD}, (turns, {hex(v) for v in seen}))
+    check('it blinks', 3 <= turns <= 8 and set(seen) - {-1, 0xBC, 0xBD} == {0xA0, 0xB9}, (turns, {hex(v) for v in seen}))
     client.light_command(led, state=False)
     check('and stops', await until(lambda: modem.value() == 0xA0, 1), hex(modem.value()))
     await asyncio.sleep(2.2)
@@ -314,6 +313,103 @@ async def hardware(home, modem):
     await client.disconnect()
 
 
+async def turning(home, frame, start):
+    """Standing up: the Rotation setting turns the glass a quarter, the rail is a bar at the foot then, and a start keeps it.
+    The program starts itself again for that. Where it cannot (under qemu) it stops, and boot.sh, here `boot`, starts it."""
+    runs = [start()]
+
+    async def boot():
+        while True:
+            await asyncio.sleep(0.1)
+            if runs[-1].poll() is not None:
+                runs.append(start())
+    keeper = asyncio.ensure_future(boot())
+
+    def shot(box):
+        preview.picture(frame, home / 'shot.png')
+        return Image.open(home / 'shot.png').convert('RGB').crop(box).tobytes()
+    tiles, bar = (0, 0, 240, 264), (0, 264, 240, 320)
+
+    async def half_turns(degrees):
+        """From one way to the opposite one and back: whatever was drawn in between must be gone, both ways."""
+        client = APIClient('127.0.0.1', 6053, None)
+        await client.connect(login=True)
+        entities, _ = await client.list_entities_services()
+        key = next(e.key for e in entities if e.name == 'Rotation')
+        await asyncio.sleep(1)
+        seen = []
+        for n in range(9):
+            preview.TURN = (degrees + n % 2 * 180) % 360
+            client.select_command(key, f'{preview.TURN}°')
+            await asyncio.sleep(0.9 + n * 0.02)
+            last, now = None, shot(None)
+            while last != now:  # slow under qemu: until it stands still
+                await asyncio.sleep(0.3)
+                last, now = now, shot(None)
+            seen.append(now)
+        await client.disconnect()
+        check(f'half turns from {degrees} leave nothing behind', len(set(seen)) == 1, [seen.index(s) for s in seen])
+
+    async def tap(x, y, seconds=0.2):
+        preview.touch(home / 'touch', x, y, True)
+        await asyncio.sleep(seconds)
+        preview.touch(home / 'touch', x, y, False)
+        await asyncio.sleep(1)
+    try:
+        for degrees in (90, 270):
+            os.environ['TURN'] = str(degrees)
+            (OUT / f'turned-{degrees}').mkdir(exist_ok=True)
+            await preview.drive(LAYOUT, OUT / f'turned-{degrees}', frame, home)
+            pages = [Image.open(p) for p in sorted((OUT / f'turned-{degrees}').glob('*.png'))]
+            check('nothing shows beside the first tile', len({pages[0].getpixel(p) for p in ((0, 0), (6, 6), (7, 6), (6, 7), (8, 6))}) == 1,
+                  [pages[0].getpixel((x, 6)) for x in range(5, 12)])
+            check(f'turned by {degrees} it stands up', [p.size for p in pages] == [(240, 320)] * 2 and pages[0].tobytes() != pages[1].tobytes(), [p.size for p in pages])
+            client = APIClient('127.0.0.1', 6053, None)  # without Home Assistant a tile opens nothing
+            await client.connect(login=True)
+            await asyncio.sleep(1)
+            await tap(60, 292)
+            page, first = shot(tiles), shot(bar)
+            await tap(180, 292)
+            check('the bar turns the pages', shot(tiles) != page and shot(bar) != first)
+            await tap(60, 292)
+            check('and back', shot(tiles) == page and shot(bar) == first)
+            await tap(60, 36)
+            check('a finger lands on the tile it touches', shot(tiles) != page and shot(bar) != first)
+            await tap(60, 292)
+            check('the arrow in the bar leads back', shot(tiles) == page and shot(bar) == first)
+            await tap(60, 292, 1)
+            check('the first button held opens the settings', shot(tiles) != page)
+            await tap(60, 292)
+            check('and a tap closes them', shot(tiles) == page)
+            await client.disconnect()
+        await half_turns(270)
+        runs[-1].terminate()
+        await asyncio.sleep(3)
+        client = APIClient('127.0.0.1', 6053, None)
+        await client.connect(login=True)
+        entities, _ = await client.list_entities_services()
+        states = {}
+        client.subscribe_states(lambda s: states.__setitem__(s.key, s))
+        await asyncio.sleep(1)
+        key = next(e.key for e in entities if e.name == 'Rotation')
+        check('a new start keeps it', states.get(key) is not None and states[key].state == '270°', states.get(key))
+        await client.disconnect()
+        os.environ['TURN'] = '0'
+        (OUT / 'turned-0').mkdir(exist_ok=True)
+        await preview.drive(LAYOUT, OUT / 'turned-0', frame, home)
+        pages = [Image.open(p) for p in sorted((OUT / 'turned-0').glob('*.png'))]
+        check('and it lies down again', [p.size for p in pages] == [(320, 240)] * 2 and pages[0].tobytes() != pages[1].tobytes(), [p.size for p in pages])
+        await half_turns(0)
+    finally:
+        keeper.cancel()
+        os.environ.pop('TURN', None)
+        runs[-1].terminate()
+        try:
+            runs[-1].wait(5)
+        except subprocess.TimeoutExpired:
+            runs[-1].kill()
+
+
 async def main():
     # In memory: on a disk its pauses count as the program's, and a tap lost to one leaves the calibration standing.
     with tempfile.TemporaryDirectory(dir='/dev/shm' if os.path.isdir('/dev/shm') else None) as home:
@@ -337,7 +433,8 @@ async def main():
         runner = [os.environ['RUNNER_ARM']] if os.environ.get('RUNNER_ARM') else []
         preview.ARM = bool(runner)
         with open(OUT / 'program.log', 'w') as log:
-            run = subprocess.Popen(runner + [str(PROGRAM)], env=env, stdout=log, stderr=subprocess.STDOUT, cwd=home)
+            start = lambda: subprocess.Popen(runner + [str(PROGRAM)], env=env, stdout=log, stderr=subprocess.STDOUT, cwd=home)
+            run = start()
             try:
                 await preview.drive(LAYOUT, OUT, frame, home)
                 check('it takes a layout from Home Assistant', True)
@@ -348,6 +445,9 @@ async def main():
                 await updates()
                 await hardware(home, modem)
                 check('it still runs', run.poll() is None, run.poll())
+                run.terminate()
+                run.wait(5)
+                await turning(home, frame, start)
             finally:
                 modem.run = False
                 modem.blink.kill()

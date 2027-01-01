@@ -6,9 +6,11 @@ PAGES.json: {"title": .., "pages": [{"title", "icon", "bar": [..], "tiles": [{"e
 "state", "a": {}, "x": {}, "o": {}}]}]}. It speaks Tessera's protocol 2 to the program over its own API, with no Home
 Assistant. --plain: no filled tiles. --light: the light look."""
 import asyncio
+import contextlib
 import json
 import os
 from pathlib import Path
+import random
 import signal
 import struct
 import subprocess
@@ -22,6 +24,7 @@ BASE = Path(os.environ.get('AIRCARD_BASE', Path.home() / 'aircard-tessera'))
 sys.path.insert(0, str(BASE / 'tessera/screen_manager/app'))
 import tile_icons  # noqa: E402
 W, H = 320, 240
+TURN = 0  # how the AirCard hangs; pictures and touches are then those of the turned glass. Set with the environment: TURN=90
 ARM = False  # the AirCard's own program under qemu: its struct input_event is 16 bytes, not 24
 
 
@@ -41,11 +44,14 @@ def picture(raw, path):
         r, g, b = v >> 11, v >> 5 & 63, v & 31
         pixels.append((r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2))
     image.putdata(pixels)
+    if TURN:
+        image = image.transpose({90: Image.ROTATE_90, 180: Image.ROTATE_180, 270: Image.ROTATE_270}[TURN])
     image.save(path)
 
 
 def touch(path, x, y, down):
     """A finger on the panel as Linux reports it (struct input_event), in the panel's raw readings."""
+    x, y = {0: (x, y), 90: (W - 1 - y, x), 180: (W - 1 - x, H - 1 - y), 270: (y, H - 1 - x)}[TURN]
     raw_x, raw_y = 294 + x * 3607 // 319, 471 + y * 3379 // 239
     events = [(3, 0, raw_x), (3, 1, raw_y), (1, 330, 1)] if down else [(1, 330, 0)]
     with open(path, 'ab') as f:
@@ -108,6 +114,14 @@ async def drive(layout, out, frame, home):
         client.switch_command(dark.key, '--light' not in sys.argv)
     if not (home / 'touch').stat().st_size:
         await set_up_touch(home / 'touch')
+    global TURN
+    if int(os.environ.get('TURN', 0)) != TURN:
+        TURN = int(os.environ['TURN'])
+        client.select_command(next(e for e in entities if e.name == 'Rotation').key, f'{TURN}°')
+        await asyncio.sleep(2.5)  # it starts again
+        with contextlib.suppress(Exception):
+            await client.disconnect(force=True)
+        return await drive(layout, out, frame, home)
     session, sequence = '', 0
 
     async def send(message):
@@ -124,22 +138,23 @@ async def drive(layout, out, frame, home):
             raise SystemExit(f'{message["op"]} {message.get("entity", message.get("p", ""))}: {data.get("status")}')
         return data
 
-    hello = await send({'v': 2, 'op': 'hello', 'request': '00000000000000aa', 'features': ['pictures', 'words_shade']})
+    hello = await send({'v': 2, 'op': 'hello', 'request': f'{random.getrandbits(64):016x}', 'features': ['pictures', 'words_shade']})
     session = hello['session']
     tiles = [(p, t) for p, page in enumerate(layout['pages']) for t in page['tiles']]
-    await packet({'op': 'begin', 'inbox': 'text_sensor.preview', 'title': layout['title'], 'pages': len(layout['pages']),
+    begun = await packet({'op': 'begin', 'inbox': 'text_sensor.preview', 'title': layout['title'], 'pages': len(layout['pages']),
                   'tiles': len(tiles), 'home': 0, 'keepalive': 3600, 'clock_24h': False})
-    cells = 8
-    for i, (p, t) in enumerate(tiles):
-        await packet({'op': 'tile', 'i': i, 'entity': t['entity'], 'slot': p * cells + t['slot'], 'name': t['name'],
-                      'state': str(t['state']), 'a': t.get('a', {}), 'x': t.get('x', {}),
-                      'o': {**({'size': t['size']} if t.get('size') else {}), 'icon': icon(t.get('icon')), **t.get('o', {})}})
-    for p, page in enumerate(layout['pages']):
-        bar = [{**item, **({'i': icon(item['i'])} if item.get('i') else {})} for item in page.get('bar', layout.get('bar', []))]
-        await packet({'op': 'page', 'p': p, 'items': bar, 'id': f'{p + 1:016x}', 'title': page['title'],
-                      'home_control': page.get('home', layout.get('home_control', True)), 'excluded': page.get('excluded', False),
-                      'icon': icon(page.get('icon'))})
-    await packet({'op': 'commit'})
+    if begun['status'] != 'Synced':  # it has this layout already, after a half turn for one
+        cells = 8
+        for i, (p, t) in enumerate(tiles):
+            await packet({'op': 'tile', 'i': i, 'entity': t['entity'], 'slot': p * cells + t['slot'], 'name': t['name'],
+                          'state': str(t['state']), 'a': t.get('a', {}), 'x': t.get('x', {}),
+                          'o': {**({'size': t['size']} if t.get('size') else {}), 'icon': icon(t.get('icon')), **t.get('o', {})}})
+        for p, page in enumerate(layout['pages']):
+            bar = [{**item, **({'i': icon(item['i'])} if item.get('i') else {})} for item in page.get('bar', layout.get('bar', []))]
+            await packet({'op': 'page', 'p': p, 'items': bar, 'id': f'{p + 1:016x}', 'title': page['title'],
+                          'home_control': page.get('home', layout.get('home_control', True)), 'excluded': page.get('excluded', False),
+                          'icon': icon(page.get('icon'))})
+        await packet({'op': 'commit'})
     for i, (p, t) in enumerate(tiles):
         await packet({'op': 'state', 'i': i, 'entity': t['entity'], 'name': t['name'], 'state': str(t['state']),
                       'a': t.get('a', {}), 'x': t.get('x', {}), 'icon': icon(t.get('icon'))})

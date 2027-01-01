@@ -105,7 +105,7 @@ void FbDisplay::draw_pixels_internal(int x_start, int y_start, int w, int h, con
     return;
   }
   const int stride = x_offset + w + x_pad;
-  const int left = std::max(x_start, 0), right = std::min(x_start + w, WIDTH - RAIL), strip = this->turned_ ? 0 : RAIL;
+  const int left = std::max(x_start, 0), right = std::min(x_start + w, WIDTH - RAIL), strip = this->turned() ? 0 : RAIL;
   const int top = std::max(y_start, 0), bottom = std::min(y_start + h, HEIGHT);
   if (left >= right || top >= bottom)
     return;
@@ -122,9 +122,13 @@ void FbDisplay::draw_pixels_internal(int x_start, int y_start, int w, int h, con
 }
 
 void FbDisplay::put_pixel(int x, int y, Color color) {
-  if (x < 0 || y < 0 || x >= RAIL || y >= HEIGHT)
+  const int across = this->upright() ? y : x, along = this->upright() ? x : y;
+  if (across < 0 || along < 0 || across >= RAIL || along >= HEIGHT)
     return;
-  if (this->turned_) {
+  // The glass's left edge is the rail's outer one. Standing up it is the lower one, and the bar counts from above.
+  x = this->upright() ? RAIL - 1 - across : across;
+  y = along;
+  if (this->turned()) {
     x = WIDTH - 1 - x;
     y = HEIGHT - 1 - y;
   }
@@ -151,7 +155,7 @@ void FbDisplay::draw_pixel_at(int x, int y, Color color) {
   }
   if (x < 0 || y < 0 || x >= WIDTH - RAIL || y >= HEIGHT)
     return;
-  this->pixels_[y][(this->turned_ ? 0 : RAIL) + x] = display::ColorUtil::color_to_565(color);
+  this->pixels_[y][(this->turned() ? 0 : RAIL) + x] = display::ColorUtil::color_to_565(color);
   this->dirty_(y, y);
 }
 
