@@ -251,5 +251,25 @@ void power_off() {
   }
 }
 
+bool can_repair() {
+  if (std::getenv("AIRCARD_REPAIR") != nullptr)
+    return true;
+  char line[1024] = "";
+  if (FILE *f = std::fopen("/proc/cmdline", "r")) {
+    if (std::fgets(line, sizeof(line), f) == nullptr)
+      line[0] = 0;
+    std::fclose(f);
+  }
+  return std::strstr(line, "aircard=installed") != nullptr && access("/sbin/restart", X_OK) == 0;
+}
+
+void repair_mode() {
+  if (!can_repair())
+    return;
+  const char *set = std::getenv("AIRCARD_REPAIR");
+  if (std::system(set != nullptr ? set : "/sbin/restart repair") != 0) {
+  }
+}
+
 }  // namespace esphome::aircard
 #endif

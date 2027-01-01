@@ -45,6 +45,10 @@ std::string restart_reason();
 /// Megabytes, with what Linux gives back when a program asks.
 float free_memory();
 void power_off();
+/// Stops in the boot loader, where the system can be repaired over the cable. Only the AirCard's own Linux has a safe way
+/// there, not AT&T's system. Taking the battery out, or "fastboot reboot", ends it.
+bool can_repair();
+void repair_mode();
 /// Starts the program afresh in the same process, so that boot.sh sees no stop. For turning a quarter: everything that is
 /// measured from the glass is measured at the start.
 void start_again();

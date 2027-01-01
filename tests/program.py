@@ -332,6 +332,37 @@ async def hardware(home, modem):
     await client.disconnect()
 
 
+async def names(env, start):
+    """Two AirCards in one house: one with AT&T's system, one with its own. The settings are stored under the name, so the
+    other checks keep the usual one."""
+    for name, title in ((None, None), ('aircard-2', 'AirCard 2')):
+        asked = Path(env['HOME']) / 'repair'
+        if name:
+            env.update(AIRCARD_NAME=name, AIRCARD_TITLE=title, AIRCARD_REPAIR=f'touch {asked}')
+        run = start()
+        try:
+            await asyncio.sleep(3)
+            client = APIClient('127.0.0.1', 6053, None)
+            await client.connect(login=True)
+            info = await client.device_info()
+            entities, _ = await client.list_entities_services()
+            repair = next((e for e in entities if e.name == 'Repair mode'), None)
+            if name:  # as on the AirCard's own Linux
+                check('its own system has a repair mode, off in Home Assistant at first', repair is not None and repair.disabled_by_default, repair)
+                check('which waits to be asked', not asked.exists())
+                if repair:
+                    client.button_command(repair.key)
+                    await asyncio.sleep(1)
+                check('and then goes there', asked.exists())
+            else:
+                check("AT&T's system has no repair mode", len(entities) > 30 and repair is None, (len(entities), repair))
+            await client.disconnect()
+            check(f'its name is {title or "the usual one"}', (info.name, info.friendly_name) == (name or 'aircard', title or 'AirCard'), (info.name, info.friendly_name))
+        finally:
+            run.terminate()
+            run.wait(5)
+
+
 async def turning(home, frame, start):
     """Standing up: the Rotation setting turns the glass a quarter, the rail is a bar at the foot then, and a start keeps it.
     The program starts itself again for that. Where it cannot (under qemu) it stops, and boot.sh, here `boot`, starts it."""
@@ -469,6 +500,7 @@ async def main():
                 run.terminate()
                 run.wait(5)
                 await turning(home, frame, start)
+                await names(env, start)
             finally:
                 modem.run = False
                 modem.blink.kill()

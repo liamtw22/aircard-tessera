@@ -50,6 +50,7 @@ Packages from here only accept updates signed with this project's key. For your 
 - The LED is off, on or blinking, and off to begin with.
 - The modem's own processor blinks the LED every five seconds. `led.cpp` puts the wanted value back within milliseconds. It writes register 0x051 of the
   power chip and no other: writing its neighbour 0x055 switched the AirCard off.
+- On an AirCard with its own Linux in place of AT&T's system there is a button **Repair mode** (off in Home Assistant at first). It stops in the boot loader, where `fastboot` on a computer can repair the system. `fastboot reboot` or taking the battery out ends it. Several AirCards can have names of their own there.
 - The bootloader's sections `mibib`, `sbl2` and `aboot` must never be touched. Everything else can be repaired over USB with fastboot.
 - The clock is wrong until Home Assistant connects, so updates are only found after that.
 

@@ -31,7 +31,12 @@ import host  # noqa: E402
 import material  # noqa: E402
 import rail  # noqa: E402
 
-HARDWARE = '''aircard:
+HARDWARE = '''esphome:
+  on_boot:
+    - then:
+        - lambda: 'if (!esphome::aircard::can_repair()) id(board_repair).set_internal(true);'
+
+aircard:
   id: side_rail
   screen: my_display
   icons: rail_icons
@@ -209,6 +214,18 @@ switch:
       - lambda: 'esphome::aircard::mobile_radio(true);'
     turn_off_action:
       - lambda: 'esphome::aircard::mobile_radio(false);'
+
+button:
+  # Only on the AirCard's own Linux, see can_repair(). Off in Home Assistant until somebody wants it: the screen stands
+  # still then until a computer or the battery ends it.
+  - platform: template
+    id: board_repair
+    name: "Repair mode"
+    icon: mdi:wrench
+    entity_category: config
+    disabled_by_default: true
+    on_press:
+      - lambda: 'esphome::aircard::repair_mode();'
 
 update:
   - platform: aircard
@@ -506,7 +523,28 @@ def real_mac(path):
     path.write_text(text.replace('#ifdef USE_HOST\n', '#ifdef USE_HOST\n#include <cstdio>\n', 1))
 
 
+def own_name(path):
+    """More than one AirCard with the same program: each can have a name of its own from the environment."""
+    text = path.read_text()
+    if 'AIRCARD_NAME' in text:
+        return
+    line = '    this->name_add_mac_suffix_ = false;\n'
+    text = swap(text, line, line + '''#ifdef USE_HOST
+    if (const char *own = std::getenv("AIRCARD_NAME"); own != nullptr && *own != 0) {
+      name = own;
+      name_len = std::strlen(own);
+    }
+    if (const char *own = std::getenv("AIRCARD_TITLE"); own != nullptr && *own != 0) {
+      friendly_name = own;
+      friendly_name_len = std::strlen(own);
+    }
+#endif
+''')
+    path.write_text(text.replace('#pragma once\n', '#pragma once\n#include <cstdlib>\n#include <cstring>\n', 1))
+
+
 NAME, FRIENDLY = 'aircard', 'AirCard'
+own_name(next((BASE / 'venv/lib').glob('python3*/site-packages/esphome/core/application.h')))
 real_mac(next((BASE / 'venv/lib').glob('python3*/site-packages/esphome/components/host/helpers.cpp')))
 item = host.Variant('aircard770s', 'cyd', 'aircard770s.yaml', '', 6053)
 build = AirCard(item, tree=TREE, work=WORK, esphome=(str(BASE / 'venv/bin/esphome'),))
