@@ -6,7 +6,7 @@ enum { STATUS = 0x00, CONTROL = 0x01, VOLTAGE = 0x02, CURRENT = 0x04, SPECIAL = 
 enum { RUN = 0x88, STOP = 0x04, PLUGGED = 0x02 };
 enum { UNKNOWN = -100000 };
 struct keeper {
-  int watch_only, blind, lost, over, hot, chilled, too_full, burning, empty, set_up;
+  int watch_only, blind, lost, over, hot, chilled, too_full, burning, empty, set_up, away;
   const char *why;
 };
 void keeper_round(struct keeper *k);
@@ -16,5 +16,6 @@ int chip_get(int chip, int reg, int size);
 int chip_put(int chip, int reg, int value);
 int sensor(void);
 void charge_pin(int on);
+void cable(int on);
 void tell(const char *text);
 void switch_off(const char *why);

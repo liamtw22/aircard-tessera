@@ -249,17 +249,79 @@ async def hardware(home, modem):
     for y in (180, 100, 217):
         await tap(y)
     check('a touch does not light a screen that was switched off', light() == 0, light())
+
+    def rounds():  # how often the program has gone to sleep so far
+        for status in Path('/proc').glob('[0-9]*/status'):
+            try:
+                if str(PROGRAM) in (status.parent / 'cmdline').read_text().split('\0'):
+                    return int(status.read_text().split('\nvoluntary_ctxt_switches:')[1].split()[0])
+            except OSError:
+                pass
+        return 0
+    before = rounds()
+    await asyncio.sleep(2)
+    check('and the program rests meanwhile', 0 < rounds() - before < 80, rounds() - before)
+
+    # Deep sleep: the file stands for the kernel's, which would stop everything as it is written.
+    async def sleeps(seconds):
+        (home / 'state').write_text('freeze mem')
+        return await until(lambda: (home / 'state').read_text().startswith('mem'), seconds)
+    check('with the cable in there is no deep sleep', not await sleeps(4))
+    (home / 'usb').unlink()
+    check('without it there is', await sleeps(5))
+    check('for a minute at most', (home / 'sleep' / 'longest').read_text() == '60', (home / 'sleep' / 'longest').read_text())
+    (home / 'sleep' / 'result').write_text('switched off and on, 900 ms, pins 00080000 00000000, waiting 0')
+    await sleeps(7)
+    check('and again soon after a message', await sleeps(2))
+    check('the button and the network may wake it', (home / 'sleep' / 'pins').read_text() == '524416', (home / 'sleep' / 'pins').read_text())
+    (home / 'sleep' / 'result').write_text('switched off and on, 900 ms, pins 00000080 00000000, waiting 0')
+    await sleeps(3)
+    check('the button keeps it awake for a while', not await sleeps(2))
+    (home / 'link').write_text('dormant')
+    await asyncio.sleep(1)
+    check('so does a lost network', not await sleeps(5))
+    (home / 'link').write_text('up')
+    (home / 'sleep' / 'result').write_text('switched off and on, 900 ms, pins 00080000 00000000, waiting 0')
+    client.switch_command(names['Deep sleep'].key, False)
+    await asyncio.sleep(3.5)
+    check('and it can be switched off', not await sleeps(4))
+    client.switch_command(names['Deep sleep'].key, True)
+    check('and on', await sleeps(5))
     finger(180, True)
     await asyncio.sleep(0.3)
     if light() == 0:
         await press(0.15)
     check('the button lights it', await until(lambda: light() == lit, 2), light())
-    await asyncio.sleep(0.5)
+    check('and a lit screen does not sleep', not await sleeps(4))
+    (home / 'usb').write_text('')
     finger(180, False)
     await asyncio.sleep(0.6)
     check('a finger that was there before counts for nothing', rail() == first)
     await tap(180)
     check('and the next touch works', rail() != first)
+
+    # Dimmed by time, a short tap lights it at once.
+    client.number_command(names['Standby after'].key, 60)
+    check('it dims by itself', await until(lambda: 0 < light() < lit, 75), light())
+    (home / 'usb').unlink()
+    check('on the battery it goes dark altogether', await until(lambda: light() == 0, 4), light())
+    await asyncio.sleep(3.5)
+    check('and sleeps', await sleeps(5))
+    _, services = await client.list_entities_services()
+    alert = next(s for s in services if s.name == 'show_alert')
+    news = {'title': 'Test', 'subtitle': 'news', 'icon': '', 'color': '', 'button_text': '', 'timeout': 3, 'flash': False}
+    await client.execute_service(alert, {a.name: news[a.name] for a in alert.args})
+    check('an alert lights it', await until(lambda: light() == lit, 2), light())
+    check('and a while after it nobody needs the light', not await until(lambda: light() == 0, 25) and await until(lambda: light() == 0, 15), light())
+    (home / 'usb').write_text('')
+    check('with the cable back it is dimmed again', await until(lambda: 0 < light() < lit, 4), light())
+    await asyncio.sleep(1)
+    finger(100, True)
+    await asyncio.sleep(0.08)
+    finger(100, False)
+    check('a short tap lights it', await until(lambda: light() == lit, 1), light())
+    client.number_command(names['Standby after'].key, 600)
+    await asyncio.sleep(0.6)
 
     # The theme: Auto goes by the sun in Home Assistant, a choice stands until the next one.
     asked = []
@@ -337,6 +399,7 @@ async def names(env, start):
     other checks keep the usual one."""
     for name, title in ((None, None), ('aircard-2', 'AirCard 2')):
         asked = Path(env['HOME']) / 'repair'
+        env['AIRCARD_STATE'] = str(Path(env['HOME']) / ('state' if name else 'none'))
         if name:
             env.update(AIRCARD_NAME=name, AIRCARD_TITLE=title, AIRCARD_REPAIR=f'touch {asked}')
         run = start()
@@ -349,6 +412,7 @@ async def names(env, start):
             repair = next((e for e in entities if e.name == 'Repair mode'), None)
             if name:  # as on the AirCard's own Linux
                 check('its own system has a repair mode, off in Home Assistant at first', repair is not None and repair.disabled_by_default, repair)
+                check('and deep sleep', any(e.name == 'Deep sleep' for e in entities))
                 check('which waits to be asked', not asked.exists())
                 if repair:
                     client.button_command(repair.key)
@@ -356,6 +420,7 @@ async def names(env, start):
                 check('and then goes there', asked.exists())
             else:
                 check("AT&T's system has no repair mode", len(entities) > 30 and repair is None, (len(entities), repair))
+                check('and no deep sleep', not any(e.name == 'Deep sleep' for e in entities))
             await client.disconnect()
             check(f'its name is {title or "the usual one"}', (info.name, info.friendly_name) == (name or 'aircard', title or 'AirCard'), (info.name, info.friendly_name))
         finally:
@@ -474,13 +539,18 @@ async def main():
         for name, script in FAKES.items():
             (home / 'bin' / name).write_text('#!/bin/sh\n' + script)
             (home / 'bin' / name).chmod(0o755)
+        (home / 'sleep').mkdir()
+        for name, text in {'state': 'freeze mem', 'usb': '', 'link': 'up', 'sleep/longest': '600', 'sleep/pins': '0', 'sleep/result': ''}.items():
+            (home / name).write_text(text)
         modem = Modem(home)
         for old in ('/tmp/tessera.up', '/tmp/update/offer'):
             Path(old).unlink(missing_ok=True)
         env = dict(os.environ, HOME=str(home), ESPHOME_PREFDIR=str(home / 'prefs'), AIRCARD_FB=str(frame),
                    AIRCARD_TOUCH=str(home / 'touch'), AIRCARD_KEYS=str(home / 'keys'), AIRCARD_BACKLIGHT=str(home / 'light'), AIRCARD_PANEL=str(home / 'panel'),
                    AIRCARD_LED=str(modem.led), AIRCARD_MODEM=modem.port, AIRCARD_POWEROFF=f'touch {home}/off', PATH=f'{home}/bin:{os.environ["PATH"]}',
-                   TESSERA_HERE=str(home), TESSERA_DIR=str(home), TESSERA_STORE=str(home / 'store'))
+                   TESSERA_HERE=str(home), TESSERA_DIR=str(home), TESSERA_STORE=str(home / 'store'),
+                   AIRCARD_SLEEP=str(home / 'sleep'), AIRCARD_STATE=str(home / 'state'), AIRCARD_USB=str(home / 'usb'), AIRCARD_LINK=str(home / 'link'),
+                   AIRCARD_SLEPT=str(home / 'slept'), AIRCARD_AWAKE='0')
         runner = [os.environ['RUNNER_ARM']] if os.environ.get('RUNNER_ARM') else []
         preview.ARM = bool(runner)
         with open(OUT / 'program.log', 'w') as log:
@@ -495,10 +565,16 @@ async def main():
                 check('two pages are drawn', len(pages) == 2 and min(colors) > 20, colors)
                 check('and they differ', len(pages) == 2 and pages[0].tobytes() != pages[1].tobytes())
                 await updates()
+                # A second name for the settings file shows whether the program writes over the old file, which a hang would leave empty
+                settings = home / 'prefs' / 'aircard.prefs'
+                os.link(settings, home / 'before')
+                before = settings.read_bytes()
                 await hardware(home, modem)
                 check('it still runs', run.poll() is None, run.poll())
                 run.terminate()
                 run.wait(5)
+                check('the settings were saved', settings.read_bytes() != before and len(before) > 20, len(before))
+                check('into a new file, never over the old one', (home / 'before').read_bytes() == before and os.listdir(home / 'prefs') == [settings.name], os.listdir(home / 'prefs'))
                 await turning(home, frame, start)
                 await names(env, start)
             finally:

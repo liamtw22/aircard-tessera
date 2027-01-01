@@ -49,6 +49,18 @@ void power_off();
 /// there, not AT&T's system. Taking the battery out, or "fastboot reboot", ends it.
 bool can_repair();
 void repair_mode();
+/// Real deep sleep while the screen is off and the battery feeds the AirCard; only its own Linux knows how. See sleep.cpp.
+bool can_sleep();
+/// On the battery, with deep sleep switched on: a screen in standby is dark then, whatever its settings say.
+bool dark_rest();
+void wants_sleep(bool on);
+/// Dark altogether, and not about to be switched off.
+bool resting();
+void sleep_if_quiet(bool free);
+/// True once every five minutes that were mostly slept: time for what Home Assistant should know.
+bool readings_due();
+/// Asks for the battery's state now, not at the next round.
+void read_again();
 /// Starts the program afresh in the same process, so that boot.sh sees no stop. For turning a quarter: everything that is
 /// measured from the glass is measured at the start.
 void start_again();
@@ -71,7 +83,7 @@ template<typename Link> void fill_link(Link &link) {
 /// The finger on the side rail: the row it is on now, or -1; and the row where one was lifted since the last question.
 int rail_finger();
 int rail_tap();
-/// Off altogether, not just dimmed: touches count for nothing then.
+/// Off altogether, not just dimmed: touches count for nothing then, and the main loop takes longer breaks.
 void screen_is_off(bool off);
 
 /// The kernel's input_event as a 32-bit Linux 3.0 writes it. musl's own struct has 64-bit time and would not match.

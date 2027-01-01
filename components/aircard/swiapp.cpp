@@ -29,6 +29,9 @@ static std::mutex lock;
 static std::map<std::string, std::string> values;  // under the lock; empty while swiapp does not answer
 static std::string sim, reason;                    // under the lock
 static std::atomic<int> radio{-1}, radio_wanted{-1};
+static std::atomic<bool> again{false};
+
+void read_again() { again = true; }
 
 static void run(const char *command, void (*line_of)(const char *, void *), void *to) {
   FILE *f = popen(command, "r");
@@ -138,7 +141,7 @@ static void read_all() {
     }
     if (round % 10 == 0 || radio < 0)
       ask_modem();
-    for (int n = good ? 30 : 5; n > 0; n--) {
+    for (int n = good ? 30 : 5; n > 0 && !again.exchange(false); n--) {
       const int wanted = radio_wanted.exchange(-1);
       if (wanted >= 0) {
         if (radio != wanted)

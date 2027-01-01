@@ -51,6 +51,9 @@ Packages from here only accept updates signed with this project's key. For your 
 - The modem's own processor blinks the LED every five seconds. `led.cpp` puts the wanted value back within milliseconds. It writes register 0x051 of the
   power chip and no other: writing its neighbour 0x055 switched the AirCard off.
 - On an AirCard with its own Linux in place of AT&T's system there is a button **Repair mode** (off in Home Assistant at first). It stops in the boot loader, where `fastboot` on a computer can repair the system. `fastboot reboot` or taking the battery out ends it. Several AirCards can have names of their own there.
+- An alert lights a dark screen. Half a minute after it ended, the screen is dark again if nobody touched it.
+- Settings are written to a new file that then takes the old one's place, so a crash or an empty battery no longer costs the touch calibration and Home Assistant's key.
+- With its own Linux the AirCard goes to **deep sleep** on the battery whenever the screen is dark; Wi-Fi and the button wake it. The screen then goes dark altogether instead of dimming. The switch is in Home Assistant.
 - The bootloader's sections `mibib`, `sbl2` and `aboot` must never be touched. Everything else can be repaired over USB with fastboot.
 - The clock is wrong until Home Assistant connects, so updates are only found after that.
 

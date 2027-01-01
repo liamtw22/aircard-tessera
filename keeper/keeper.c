@@ -84,6 +84,13 @@ void charge_pin(int on) {
   if (access(name, F_OK) != 0) { char door[64]; snprintf(door, sizeof door, "%s/export", folder); file_put(door, "4"); }
   file_put(name, on ? "high" : "low");
 }
+void cable(int on) {  // our own kernel only: the USB part takes 11 mA, also with nothing plugged in
+  static const char UDC[] = "/sys/kernel/config/usb_gadget/a/UDC", PART[] = "12500000.usb";
+  char t[64];
+  if (access(UDC, F_OK) != 0 || (file_get(UDC, t, sizeof t) && t[0] > ' ') == on) return;
+  if (on) { file_put("/sys/bus/platform/drivers/msm_hsusb/bind", PART); file_put(UDC, "ci_hdrc.0\n"); }
+  else { file_put(UDC, "\n"); file_put("/sys/bus/platform/drivers/msm_hsusb/unbind", PART); }
+}
 void tell(const char *text) {
   const int f = open("/tmp/battery.new", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
   if (f < 0) return;
@@ -137,6 +144,10 @@ void keeper_round(struct keeper *k) {
     chip_put(CHARGER, STATUS, 0xc0);  // restarts the 32 second timer
   }
 
+  // No cable for three rounds in a row: USB is of no use. With cable power it is there again within one round.
+  k->away = power || monitor < 0 ? 0 : k->away + 1;
+  if (!k->watch_only && (power || k->away >= 3)) cable(power);
+
   // Last resorts, each after three or six rounds in a row.
   k->burning = warm != UNKNOWN && warm >= 600 ? k->burning + 1 : 0;
   k->empty = !power && mv >= 2000 && mv < 3400 ? k->empty + 1 : 0;
@@ -163,13 +174,16 @@ int main(int c, char **v) {
   struct keeper k = {.why = "", .watch_only = c > 1 && !strcmp(v[1], "watch")};
   signal(SIGTERM, ask_stop); signal(SIGINT, ask_stop); signal(SIGHUP, SIG_IGN);
   if (nice(-15) < 0) {}
-  struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
+  // In deep sleep this clock goes on, so that the battery is looked at as soon as the AirCard wakes up. AT&T's kernel may not know it.
+  const struct timespec none = {0, 0}; struct timespec next;
+  const clockid_t clock = clock_nanosleep(CLOCK_BOOTTIME, 0, &none, 0) == 0 && clock_gettime(CLOCK_BOOTTIME, &next) == 0 ? CLOCK_BOOTTIME : CLOCK_MONOTONIC;
+  clock_gettime(clock, &next);
   while (!stop) {
     keeper_round(&k);
     next.tv_sec += 5;
-    struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+    struct timespec now; clock_gettime(clock, &now);
     if (now.tv_sec > next.tv_sec) next = now;  // it stood still for a while: no catching up
-    while (!stop && clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, 0) != 0) {}
+    while (!stop && clock_nanosleep(clock, TIMER_ABSTIME, &next, 0) != 0) {}
   }
   return 0;  // the charger goes back to its own settings by itself within 32 seconds
 }

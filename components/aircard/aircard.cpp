@@ -1,7 +1,9 @@
 #ifdef USE_HOST
 #include "aircard.h"
+#include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
+#include "esphome/core/wake.h"
 #include "esphome/components/display/display_color_utils.h"
 #include <arpa/inet.h>
 #include <algorithm>
@@ -15,6 +17,7 @@
 #include <linux/input.h>
 #include <net/if.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace esphome::aircard {
@@ -184,10 +187,20 @@ static std::atomic<bool> panel_slept{false};
 static std::atomic<bool> leaving{false};
 /// The screen is off altogether, not just dimmed.
 static std::atomic<bool> screen_off{false};
+static bool light_out = false;
 
 int rail_finger() { return finger_row; }
 int rail_tap() { return tap_row.exchange(-1); }
-void screen_is_off(bool off) { screen_off = off; }
+
+/// Nobody looks: the main loop takes a break of a tenth of a second instead of a sixtieth. Home Assistant and the button
+/// still wake it at once.
+static void pace() { App.set_loop_interval(screen_off && light_out ? 100 : 16); }
+bool resting() { return screen_off && light_out && !leaving; }
+
+void screen_is_off(bool off) {
+  screen_off = off;
+  pace();
+}
 
 /// Keeps the device for this program while it runs. swiapp reads the panel and the key as well, and answered each press
 /// of the key with a change of the backlight of its own. What it still does without them: Backlight::loop().
@@ -304,6 +317,8 @@ void Backlight::light_() {
 
 void Backlight::write_state(float state) {
   this->level_ = static_cast<int>(std::lround(state * 255.0f));
+  light_out = this->level_ == 0;
+  pace();
   this->light_();
 }
 
@@ -330,10 +345,14 @@ void Backlight::loop() {
 void PowerKey::setup() {
   this->fd_ = open(path("AIRCARD_KEYS", "/dev/input/event0"), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
   this->publish_initial_state(false);
-  if (this->fd_ < 0)
+  if (this->fd_ < 0) {
     this->mark_failed();
-  else
-    keep(this->fd_);
+    return;
+  }
+  keep(this->fd_);
+  struct stat info;
+  if (fstat(this->fd_, &info) == 0 && S_ISCHR(info.st_mode))
+    wake_register_fd(this->fd_);  // a press does not wait for the main loop's next round
 }
 
 void PowerKey::loop() {

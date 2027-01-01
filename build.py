@@ -34,7 +34,9 @@ import rail  # noqa: E402
 HARDWARE = '''esphome:
   on_boot:
     - then:
-        - lambda: 'if (!esphome::aircard::can_repair()) id(board_repair).set_internal(true);'
+        - lambda: |-
+            if (!esphome::aircard::can_repair()) id(board_repair).set_internal(true);
+            if (!esphome::aircard::can_sleep()) id(board_sleep).set_internal(true);
 
 aircard:
   id: side_rail
@@ -215,6 +217,15 @@ switch:
     turn_off_action:
       - lambda: 'esphome::aircard::mobile_radio(false);'
 
+  # Only on the AirCard's own Linux, see can_sleep().
+  - platform: template
+    id: board_sleep
+    name: "Deep sleep"
+    icon: mdi:power-sleep
+    entity_category: config
+    restore_mode: RESTORE_DEFAULT_ON
+    optimistic: true
+
 button:
   # Only on the AirCard's own Linux, see can_repair(). Off in Home Assistant until somebody wants it: the screen stands
   # still then until a computer or the battery ends it.
@@ -235,10 +246,24 @@ update:
     release_url: "@URL@/releases"
 
 interval:
-  - interval: 40ms
+  - id: rail_look
+    interval: 40ms
     then:
       - lambda: |-
-          esphome::aircard::screen_is_off(screen_standby::the().at_rest());
+          const bool dark = screen_standby::the().at_rest();
+          static bool was_dark = false;
+          if (dark != was_dark) {  // with the screen off there is little to look after, and the battery lasts longer
+            was_dark = dark;
+            if (!dark) id(ts_touch).update_touches();  // what a pocket touched until now counts for nothing
+            const auto pace = [](PollingComponent *what, uint32_t ms) {
+              what->stop_poller();
+              what->set_update_interval(ms);
+              what->start_poller();
+            };
+            pace(id(ts_touch), dark ? 500 : 20);
+            pace(id(rail_look), dark ? 200 : 40);
+          }
+          esphome::aircard::screen_is_off(dark);
           runtime_tiles::sky_time_font = id(sky_time)->get_lv_font();
           runtime_tiles::sky_degrees_font = id(sky_degrees)->get_lv_font();
           runtime_tiles::lamp_icon_font = id(rail_icons)->get_lv_font();
@@ -307,6 +332,22 @@ interval:
             }
           }
           id(side_rail).show(state);
+  - interval: 100ms
+    then:
+      - lambda: |-
+          static bool rest = false;
+          esphome::aircard::wants_sleep(id(board_sleep).state);
+          if (rest != esphome::aircard::dark_rest()) {  // the cable came or went: the light of a screen in standby follows
+            rest = !rest;
+            screen_standby::the().glass.apply();
+          }
+          esphome::aircard::sleep_if_quiet(id(board_sleep).state && !id(board_button).state && !id(board_update).busy() &&
+                                           id(board_led).get_current_effect_index() == 0);
+          if (esphome::aircard::readings_due()) {
+            for (PollingComponent *what : std::initializer_list<PollingComponent *>{id(bat_level), id(bat_volts), id(bat_amps), id(bat_warmth), id(own_warmth), id(wifi_level)}) what->update();
+            static int rounds = 0;
+            if (++rounds % 72 == 0) id(board_update).check();  // every six hours
+          }
   - interval: 2s
     then:
       - lambda: |-
@@ -330,6 +371,7 @@ interval:
 
 sensor:
   - platform: template
+    id: bat_level
     name: "Battery"
     device_class: battery
     state_class: measurement
@@ -341,6 +383,7 @@ sensor:
     filters:
       - delta: 0.5
   - platform: template
+    id: bat_volts
     name: "Battery voltage"
     device_class: voltage
     state_class: measurement
@@ -350,6 +393,7 @@ sensor:
     update_interval: 60s
     lambda: 'return esphome::aircard::number("BatVoltage") / 1000.0f;'
   - platform: template
+    id: bat_amps
     name: "Battery current"
     device_class: current
     state_class: measurement
@@ -359,6 +403,7 @@ sensor:
     update_interval: 60s
     lambda: 'return esphome::aircard::number("BatAvgCurr");'
 @TEMPERATURES@  - platform: template
+    id: wifi_level
     name: "Wi-Fi signal"
     device_class: signal_strength
     state_class: measurement
@@ -397,6 +442,7 @@ text_sensor:
     internal: true
 @TEXTS@'''
 TEMPERATURE = '''  - platform: template
+    id: %s
     name: "%s"
     device_class: temperature
     state_class: measurement
@@ -418,7 +464,7 @@ TEXT = '''  - platform: template
       return text;
 '''
 HARDWARE = HARDWARE.replace('@TEMPERATURES@', ''.join(TEMPERATURE % pair for pair in (
-    ('Battery temperature', 'BatTemp'), ('Device temperature', 'DeviceTemperature')))).replace('@TEXTS@', ''.join(TEXT % row for row in (
+    ('bat_warmth', 'Battery temperature', 'BatTemp'), ('own_warmth', 'Device temperature', 'DeviceTemperature')))).replace('@TEXTS@', ''.join(TEXT % row for row in (
         ('Power source', 'power-plug', 'false', 'power_source()'), ('Restart reason', 'restart-alert', 'false', 'restart_reason()'),
         ('SIM card', 'sim', 'true', 'sim_card()'), ('Mobile service', 'signal-cellular-outline', 'true', 'reading("NwService")'))))
 
@@ -471,13 +517,53 @@ def host_core(tree):
 
 def dark_by_hand(parts):
     """The button, Home Assistant's Sleep and the home key held switch the light off altogether. Only the standby that
-    comes by itself keeps the dimmed light of the settings."""
+    comes by itself keeps the dimmed light of the settings, and on the battery not even that one: a dimmed AirCard never
+    gets to its deep sleep. What comes by itself (an alert) lights the screen only for as long as it takes to see it."""
     old = 'inline int standby_level() { return room_light::standby(minute_of_day()); }'
+    declared = '#pragma once\nnamespace esphome::aircard { bool dark_rest(); }\n'
     for name, was, now in (('runtime_tiles.h', '#pragma once\n', '#pragma once\n#include "screen_standby.h"\n'),
-                           ('screen_state_lvgl.h', old, old.replace('return ', 'return screen_standby::the().by_hand() ? 0 : '))):
+                           ('screen_state_lvgl.h', old, old.replace('return ', 'return screen_standby::the().by_hand() || esphome::aircard::dark_rest() ? 0 : '))):
         file = parts / name
         text = swap(file.read_text(), was, now)
         file.unlink()  # a link to Tessera's own file, which stays as it is
+        file.write_text(text)
+    for name, pairs in (('screen_standby.h', (
+            ('#pragma once\n', declared),
+            ('last_touch_ = last_use_ = now; }', 'last_touch_ = last_use_ = now; brief_ = false; }'),
+            ('    dimmed_ = false;\n    hand_ = false;\n  }', '    dimmed_ = false;\n    hand_ = brief_ = false;\n  }'),
+            ('''      last_touch_ = now;
+      return;
+    }
+    wake(now);
+''', '''      last_touch_ = now;
+      brief_ = brief_ && kind == Wake::EVENT;
+      return;
+    }
+    const bool hand = hand_;
+    wake(now);
+    brief_ = kind == Wake::EVENT;
+    hand_before_ = hand;
+'''),
+            ('''    const auto &settings = screen_settings::current;
+    if (settings.standby_enabled && !dimmed_''', '''    const auto &settings = screen_settings::current;
+    // AirCard: something came by itself and nobody touched it. Half a minute after it ended the screen is as it was before. On
+    // the battery an alert that stands does not keep it lit for hours: after five minutes it waits in the dark for the button.
+    if (brief_ && !dimmed_ && !finger_ && (!glass.owned() ? now - last_touch_ > 30000UL :
+        glass.owned() == ALERT && esphome::aircard::dark_rest() && now - last_touch_ > 300000UL)) {
+      enter(hand_before_, now);
+    }
+    if (settings.standby_enabled && !dimmed_'''),
+            ('  bool dimmed_ = false, hand_ = false, finger_ = false;\n', '  bool dimmed_ = false, hand_ = false, finger_ = false, brief_ = false, hand_before_ = false;\n'))),
+                        ('alert_life.h', (
+            ('#pragma once\n', '#pragma once\n#include "screen_standby.h"\n'),
+            ('''        glass.reveal(false);
+        glass.light(room_light::awake(), END_FADE_MS);''', '''        glass.reveal(false);
+        if (!screen_standby::the().in_standby()) glass.light(room_light::awake(), END_FADE_MS);''')))):
+        file = parts / name
+        text = file.read_text()
+        for was, now in pairs:
+            text = swap(text, was, now)
+        file.unlink()
         file.write_text(text)
 
 
@@ -543,9 +629,49 @@ def own_name(path):
     path.write_text(text.replace('#pragma once\n', '#pragma once\n#include <cstdlib>\n#include <cstring>\n', 1))
 
 
+def safe_settings(path):
+    """ESPHome writes the settings straight over the old file, every minute, changed or not. A hang or an empty battery in the
+    seconds after that leaves an empty file: the touch calibration and Home Assistant's key are gone. Write a new file, have it
+    on the flash, and only then let it take the old one's place; and only when something changed."""
+    text = path.read_text()
+    if 'AirCard' in text:
+        return
+    text = swap(text, '''  FILE *fp = fopen(this->filename_.c_str(), "wb");
+''', '''  // AirCard: a new file that replaces the old one once it is on the flash
+  static std::map<uint32_t, std::vector<uint8_t>> written;
+  std::map<uint32_t, std::vector<uint8_t>> now(this->data_.begin(), this->data_.end());
+  if (now == written)
+    return true;
+  const std::string fresh = this->filename_ + ".new";
+  FILE *fp = fopen(fresh.c_str(), "wb");
+''')
+    text = swap(text, '''  fclose(fp);
+  return true;
+}
+
+bool HostPreferences::reset() {''', '''  bool good = fflush(fp) == 0 && !ferror(fp) && fsync(fileno(fp)) == 0;
+  good = fclose(fp) == 0 && good && rename(fresh.c_str(), this->filename_.c_str()) == 0;
+  if (!good) {
+    ESP_LOGE(TAG, "Failed to write %s, the old settings stay", fresh.c_str());
+    return false;
+  }
+  if (int folder = open(fs::path(this->filename_).parent_path().c_str(), O_RDONLY | O_DIRECTORY); folder >= 0) {
+    fsync(folder);
+    close(folder);
+  }
+  written = std::move(now);
+  return true;
+}
+
+bool HostPreferences::reset() {''')
+    path.write_text(text.replace('#include <filesystem>\n', '#include <fcntl.h>\n#include <unistd.h>\n#include <cstdio>\n#include <filesystem>\n', 1)
+                    .replace('#include <utility>\n', '#include <map>\n#include <utility>\n#include <vector>\n', 1))
+
+
 NAME, FRIENDLY = 'aircard', 'AirCard'
 own_name(next((BASE / 'venv/lib').glob('python3*/site-packages/esphome/core/application.h')))
 real_mac(next((BASE / 'venv/lib').glob('python3*/site-packages/esphome/components/host/helpers.cpp')))
+safe_settings(next((BASE / 'venv/lib').glob('python3*/site-packages/esphome/components/host/preferences.cpp')))
 item = host.Variant('aircard770s', 'cyd', 'aircard770s.yaml', '', 6053)
 build = AirCard(item, tree=TREE, work=WORK, esphome=(str(BASE / 'venv/bin/esphome'),))
 WORK.mkdir(exist_ok=True)

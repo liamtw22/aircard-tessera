@@ -21,6 +21,7 @@ class Updater final : public update::UpdateEntity, public PollingComponent {
   void check() override { this->start_("check"); }
   void perform(bool force) override;
   void dump_config() override;
+  bool busy() const { return this->child_ > 0; }
 
  protected:
   void start_(const char *what);

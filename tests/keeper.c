@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../keeper/keeper.h"
-static int reg[0x11], quiet, plugged = 1, gauge = 1, mv = 3900, percent = 60, ma = 600, inside = 250, skin = 230, writes, off, pin = -1, full;
+static int reg[0x11], quiet, plugged = 1, gauge = 1, mv = 3900, percent = 60, ma = 600, inside = 250, skin = 230, writes, off, pin = -1, full, usb = 1;
 static char said[400]; static const char *off_why = ""; static struct keeper k; static int bad, good;
 static void own_settings(void) { reg[1] = 0x30; reg[2] = 0x0a; reg[4] = 0x89; reg[5] = 0x24; reg[6] = 0x40; }
 int chip_get(int chip, int r, int size) {
@@ -30,11 +30,12 @@ int chip_put(int chip, int r, int v) {
 }
 int sensor(void) { return skin; }
 void charge_pin(int on) { pin = on; }
+void cable(int on) { usb = on; }
 void tell(const char *t) { snprintf(said, sizeof said, "%s", t); }
 void switch_off(const char *why) { off++; off_why = why; }
 static void rounds(int n) { while (n--) { if ((quiet += 5) > 32) own_settings(); keeper_round(&k); } }
 static void check(const char *what, int ok) { printf("%s %s\n", ok ? "ok  " : "BAD ", what); ok ? good++ : bad++; if (!ok) printf("     %s\n", said); }
-static void fresh(void) { memset(&k, 0, sizeof k); k.why = ""; plugged = 1; gauge = 1; mv = 3900; percent = 60; ma = 600; inside = 250; skin = 230; off = 0; full = 0; quiet = 0; own_settings(); }
+static void fresh(void) { memset(&k, 0, sizeof k); k.why = ""; plugged = 1; gauge = 1; mv = 3900; percent = 60; ma = 600; inside = 250; skin = 230; off = 0; full = 0; quiet = 0; usb = 1; own_settings(); }
 static int charging(void) { return !(reg[1] & 4) && pin == 1 && reg[2] == 0x8a; }
 static int state(const char *s) { char t[60]; snprintf(t, sizeof t, "state=%s\n", s); return strstr(said, t) != 0; }
 int main(void) {
@@ -56,6 +57,8 @@ int main(void) {
   fresh(); plugged = 0; gauge = 0; rounds(20); check("a silent gauge does not switch off", !off);
   fresh(); skin = 580; rounds(2); check("waits at 60 degrees", !off && !charging()); rounds(1); check("switches off at 60 degrees", off == 1 && strstr(off_why, "60"));
   fresh(); k.watch_only = 1; writes = 0; pin = -1; skin = 700; rounds(20); check("only watching writes nothing", !writes && pin == -1 && !off);
+  fresh(); rounds(3); plugged = 0; rounds(2); check("USB stays for two rounds without the cable", usb); rounds(1); check("and is off after three", !usb); plugged = 1; rounds(1); check("USB is back with the cable", usb);
+  fresh(); k.watch_only = 1; plugged = 0; rounds(5); check("only watching leaves USB alone", usb);
   check("the thermistor's table", degrees(866) == 250 && degrees(939) == 200 && degrees(900) > 220 && degrees(900) < 230 && degrees(631) == 450 && degrees(1260) == 0 && degrees(1300) < 0);
   check("a loose or shorted thermistor is no temperature", degrees(1790) == UNKNOWN && degrees(0) == UNKNOWN);
   printf("%d ok, %d bad\n", good, bad); return bad != 0;
