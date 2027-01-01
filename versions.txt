@@ -1,7 +1,7 @@
-version 27010102
+version 27010103
 tessera 0.88.0
 esphome 2026.11.1
 zig 0.17.1
 certificates 2026.11.20
 release screens-v0.4.140
-own b61a2344ebc64b81
+own 370d10ea751fcbde
