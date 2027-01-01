@@ -60,8 +60,8 @@ def touch(path, x, y, down):
 
 
 async def set_up_touch(path):
-    """The first start asks for five crosses, three taps each, on Tessera's part of the glass: the rail is before it."""
-    for x, y in ((76, 20), (299, 20), (299, 219), (76, 219), (187, 119)):
+    """The first start asks for five crosses, three taps each, on Tessera's part of the glass: in the middle while there is no rail."""
+    for x, y in ((48, 20), (271, 20), (271, 219), (48, 219), (159, 119)):
         for _ in range(3):
             touch(path, x, y, True)
             await asyncio.sleep(0.35)

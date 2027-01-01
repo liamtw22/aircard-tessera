@@ -22,7 +22,7 @@
 // "percent=55" in /tmp/battery every 5 seconds; they are turned into the same names here.
 namespace esphome::aircard {
 
-static constexpr const char *KEEPER = "pidof keeper >/dev/null 2>&1 && [ -s /tmp/battery ] && { cat /tmp/battery; cat /sys/devices/platform/msm_otg/chg_type; }";
+static constexpr const char *KEEPER = "pidof keeper >/dev/null 2>&1 && [ -s /tmp/battery ] && { cat /tmp/battery; cat /sys/devices/platform/msm_otg/chg_type 2>/dev/null; }";
 static constexpr const char *GROUPS = "for g in battery board wwan; do timeout -t 5 dx $g </dev/null; done 2>/dev/null; "
                                       "echo \" [DeviceTemperature] - $(timeout -t 5 dx general.DeviceTemperature </dev/null 2>/dev/null)\"";
 static std::mutex lock;

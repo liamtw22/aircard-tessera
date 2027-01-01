@@ -56,5 +56,7 @@ int main(void) {
   fresh(); plugged = 0; gauge = 0; rounds(20); check("a silent gauge does not switch off", !off);
   fresh(); skin = 580; rounds(2); check("waits at 60 degrees", !off && !charging()); rounds(1); check("switches off at 60 degrees", off == 1 && strstr(off_why, "60"));
   fresh(); k.watch_only = 1; writes = 0; pin = -1; skin = 700; rounds(20); check("only watching writes nothing", !writes && pin == -1 && !off);
+  check("the thermistor's table", degrees(866) == 250 && degrees(939) == 200 && degrees(900) > 220 && degrees(900) < 230 && degrees(631) == 450 && degrees(1260) == 0 && degrees(1300) < 0);
+  check("a loose or shorted thermistor is no temperature", degrees(1790) == UNKNOWN && degrees(0) == UNKNOWN);
   printf("%d ok, %d bad\n", good, bad); return bad != 0;
 }

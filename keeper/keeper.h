@@ -10,6 +10,7 @@ struct keeper {
   const char *why;
 };
 void keeper_round(struct keeper *k);
+int degrees(int mv);
 // What it needs from the AirCard; the test brings its own.
 int chip_get(int chip, int reg, int size);
 int chip_put(int chip, int reg, int value);

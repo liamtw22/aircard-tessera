@@ -134,7 +134,19 @@ static bool follow(Register &chip, Clock::time_point &lit, int &mine, int &silen
   return silent < 3;
 }
 
+/// On our own Linux the modem is stopped and the kernel has the LED (ac770s-led.c). False on AT&T's.
+static bool kernel_led(int value) {
+  const int fd = std::getenv("AIRCARD_LED") == nullptr ? open("/sys/class/leds/aircard/brightness", O_WRONLY | O_CLOEXEC) : -1;
+  if (fd < 0)
+    return false;
+  const bool good = ::write(fd, value & LIT ? "1" : "0", 1) == 1;
+  close(fd);
+  return good;
+}
+
 static void hold_led() {
+  if (kernel_led(led_wanted))
+    return;
   Register chip;
   // Ahead of everything else, for its few moments: a flash must not wait for a picture to be drawn.
   sched_param first{};
@@ -176,7 +188,10 @@ static void hold_led() {
 
 void Led::setup() { std::thread(hold_led).detach(); }
 
-void Led::write_state(bool on) { led_wanted = on ? ON : OFF; }
+void Led::write_state(bool on) {
+  led_wanted = on ? ON : OFF;
+  kernel_led(led_wanted);
+}
 
 }  // namespace esphome::aircard
 #endif

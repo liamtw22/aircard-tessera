@@ -20,6 +20,17 @@
 #include <unistd.h>
 #include "keeper.h"
 
+// The thermistor's voltage, of 1800 mV, in tenths of a degree: every fifth line of AT&T's table, straight lines in between.
+int degrees(int mv) {
+  static const int T[][2] = {{-300, 1642}, {-200, 1544}, {-100, 1414}, {0, 1260}, {50, 1179}, {100, 1097}, {150, 1016}, {200, 939},
+    {250, 866}, {300, 798}, {350, 736}, {400, 681}, {450, 631}, {500, 587}, {550, 548}, {600, 514}, {650, 485}};
+  enum { N = sizeof T / sizeof *T };
+  if (mv > 1720 || mv < 150) return UNKNOWN;  // not connected, or a short
+  if (mv >= T[0][1]) return T[0][0];
+  for (int i = 1; i < N; i++) if (mv >= T[i][1]) return T[i - 1][0] + (T[i - 1][1] - mv) * (T[i][0] - T[i - 1][0]) / (T[i - 1][1] - T[i][1]);
+  return T[N - 1][0];
+}
+
 #ifndef KEEPER_TEST
 static int bus = -1;
 struct message { uint16_t address, flags, size; uint8_t *bytes; };
@@ -45,15 +56,33 @@ static int file_get(const char *name, char *text, int size) {
   text[n > 0 ? n : 0] = 0; return n > 0;
 }
 int sensor(void) {  // the battery's thermistor, in tenths of a degree
-  char t[64]; int v;
-  return file_get("/sys/devices/platform/msm_ssbi.0/pm8018-core/pm8xxx-adc/mpp_05", t, sizeof t) && sscanf(t, "Result:%d", &v) == 1 ? v : UNKNOWN;
+  char t[64], name[64]; int v;
+  if (file_get("/sys/devices/platform/msm_ssbi.0/pm8018-core/pm8xxx-adc/mpp_05", t, sizeof t)) return sscanf(t, "Result:%d", &v) == 1 ? v : UNKNOWN;
+  // Our own kernel gives the voltage.
+  static int place = -1;
+  for (int i = 0; place < 0 && i < 32; i++) {
+    snprintf(name, sizeof name, "/sys/bus/iio/devices/iio:device0/in_voltage%d_label", i);
+    if (file_get(name, t, sizeof t) && !strncmp(t, "battery", 7)) place = i;
+  }
+  snprintf(name, sizeof name, "/sys/bus/iio/devices/iio:device0/in_voltage%d_input", place);
+  return place >= 0 && file_get(name, t, sizeof t) && sscanf(t, "%d", &v) == 1 ? degrees(v) : UNKNOWN;
+}
+static void file_put(const char *name, const char *text) {
+  const int f = open(name, O_WRONLY | O_CLOEXEC);
+  if (f < 0) return;
+  if (write(f, text, strlen(text)) < 0) {}
+  close(f);
 }
 void charge_pin(int on) {
-  const char *const folder = "/sys/class/gpio/gpio4";
-  char name[64]; int f;
-  if (access(folder, F_OK) != 0 && (f = open("/sys/class/gpio/export", O_WRONLY | O_CLOEXEC)) >= 0) { if (write(f, "4", 1) < 0) {} close(f); }
-  snprintf(name, sizeof name, "%s/direction", folder);  // "high" and "low" make it an output and set it at once
-  if ((f = open(name, O_WRONLY | O_CLOEXEC)) >= 0) { if (write(f, on ? "high" : "low", on ? 4 : 3) < 0) {} close(f); }
+  char folder[48] = "/sys/class/gpio", t[64], name[64];
+  // Our own kernel has the pins of each chip in a folder of its own.
+  for (int i = 0; i < 8; i++) {
+    snprintf(name, sizeof name, "/sys/class/gpio/chip%d/label", i);
+    if (file_get(name, t, sizeof t) && !strncmp(t, "800000.pinctrl", 14)) { snprintf(folder, sizeof folder, "/sys/class/gpio/chip%d", i); break; }
+  }
+  snprintf(name, sizeof name, "%s/gpio4/direction", folder);  // "high" and "low" make it an output and set it at once
+  if (access(name, F_OK) != 0) { char door[64]; snprintf(door, sizeof door, "%s/export", folder); file_put(door, "4"); }
+  file_put(name, on ? "high" : "low");
 }
 void tell(const char *text) {
   const int f = open("/tmp/battery.new", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);

@@ -74,6 +74,7 @@ void Rail::show(const RailState &state) {
   this->state_ = state;
   this->shown_held_ = held;
   this->drawn_ = true;
+  this->screen_->rail_shown(true);
   this->draw_();
 }
 

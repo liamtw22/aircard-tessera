@@ -14,6 +14,7 @@
 #ifdef USE_BINARY_SENSOR
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #endif
+#include <cmath>
 #include <string>
 
 namespace esphome::aircard {
@@ -87,6 +88,12 @@ class FbDisplay final : public display::Display {
   bool turned() const { return this->degrees_ >= 180; }
   bool upright() const { return this->degrees_ % 180 != 0; }
   int degrees() const { return this->degrees_; }
+  /// Without a rail, before Home Assistant has sent the pages, Tessera's part is in the middle of the glass and what is
+  /// left beside it goes on in the same colours.
+  void rail_shown(bool shown);
+  bool rail_shown() const { return this->rail_; }
+  /// The column where Tessera's part starts.
+  int start() const { return !this->rail_ ? RAIL / 2 : this->turned() ? 0 : RAIL; }
   /// A pixel of the rail, or of the bar at the foot, seen the way the AirCard hangs.
   void put_pixel(int x, int y, Color color);
   display::DisplayType get_display_type() override { return display::DISPLAY_TYPE_COLOR; }
@@ -106,6 +113,7 @@ class FbDisplay final : public display::Display {
   uint16_t pixels_[HEIGHT][WIDTH]{};
   int top_{HEIGHT}, bottom_{-1}, fd_{-1};
   int degrees_{0};
+  bool rail_{false};
 };
 
 #ifdef USE_TOUCHSCREEN
@@ -115,10 +123,13 @@ class EvdevTouch final : public touchscreen::Touchscreen {
   void update_touches() override;
   /// What Tessera's calibration wizard sets and reads.
   void set_raw_correction(float xx, float xy, float xc, float yx, float yy, float yc);
-  int16_t filtered_raw_x() const { return this->x_; }
+  int16_t filtered_raw_x() const { return static_cast<int16_t>(std::lround(this->x_ + this->beside_())); }
   int16_t filtered_raw_y() const { return this->y_; }
 
  protected:
+  float per_pixel_() const { return (this->x_raw_max_ - this->x_raw_min_) / static_cast<float>(WIDTH - FbDisplay::RAIL); }
+  /// How far Tessera's part is from where the touch range has it, right after the rail, in the panel's own readings.
+  float beside_() const;
   int fd_{-1};
   int16_t x_{0}, y_{0};
   bool down_{false}, tapped_{false}, on_rail_{false}, landed_{false}, deaf_{false};

@@ -51,6 +51,25 @@ FAKES = {'dx': DX, 'timeout': 'shift 2; exec "$@"\n', 'dmesg': 'echo "[    0.09]
 passed = []
 
 
+async def without_rail(frame, what, lying=True):
+    """Before the pages are there Tessera's part is in the middle, and what is beside it has its colours."""
+    async def drawn():
+        for _ in range(80):
+            await asyncio.sleep(0.1)
+            image = Image.frombytes('RGB', (320, 240), b''.join(bytes((a[1] & 248, (a[1] & 7) << 5, (a[0] & 31) << 3)) for a in zip(*[iter(frame.read_bytes())] * 2)))
+            if len(image.getcolors(1 << 17)) > 4:
+                return image
+        return image
+    image = await drawn()
+    page = image.getpixel((100, 2))
+    beside = {image.getpixel((x, y)) for x in (*range(28), *range(292, 320)) for y in range(240)}
+    check(f'{what}: nothing black is left beside the picture', page != (0, 0, 0) and beside == {page}, beside)
+    if not lying:
+        return
+    words = [x for x in range(320) if any(image.getpixel((x, y)) != page for y in range(60, 105))]
+    check(f'{what}: the words are in the middle', words and abs(words[0] + words[-1] - 319) <= 4, words and (words[0], words[-1]))
+
+
 def check(what, good, detail=''):
     print(('ok    ' if good else 'WRONG ') + what + (f': {detail}' if not good else ''), flush=True)
     passed.append(bool(good))
@@ -385,6 +404,7 @@ async def turning(home, frame, start):
         await half_turns(270)
         runs[-1].terminate()
         await asyncio.sleep(3)
+        await without_rail(frame, 'a new start standing up', lying=False)
         client = APIClient('127.0.0.1', 6053, None)
         await client.connect(login=True)
         entities, _ = await client.list_entities_services()
@@ -436,6 +456,7 @@ async def main():
             start = lambda: subprocess.Popen(runner + [str(PROGRAM)], env=env, stdout=log, stderr=subprocess.STDOUT, cwd=home)
             run = start()
             try:
+                await without_rail(frame, 'at the first start')
                 await preview.drive(LAYOUT, OUT, frame, home)
                 check('it takes a layout from Home Assistant', True)
                 pages = [Image.open(p).convert('RGB') for p in sorted(OUT.glob('*.png'))]

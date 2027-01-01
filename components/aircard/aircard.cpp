@@ -89,12 +89,29 @@ void FbDisplay::dirty_(int top, int bottom) {
 void FbDisplay::loop() {
   if (this->bottom_ < this->top_)
     return;
+  if (!this->rail_) {
+    const int from = this->start(), to = from + WIDTH - RAIL;
+    for (int y = this->top_; y <= this->bottom_; y++) {
+      std::fill_n(this->pixels_[y], from, this->pixels_[y][from]);
+      std::fill_n(&this->pixels_[y][to], WIDTH - to, this->pixels_[y][to - 1]);
+    }
+  }
   const size_t size = (this->bottom_ - this->top_ + 1) * sizeof(this->pixels_[0]);
   const off_t at = this->top_ * sizeof(this->pixels_[0]);
   if (pwrite(this->fd_, this->pixels_[this->top_], size, at) != static_cast<ssize_t>(size))
     ESP_LOGW(TAG, "Framebuffer write failed: %s", std::strerror(errno));
   this->top_ = HEIGHT;
   this->bottom_ = -1;
+}
+
+void FbDisplay::rail_shown(bool shown) {
+  if (shown == this->rail_)
+    return;
+  const int from = this->start();
+  this->rail_ = shown;
+  for (auto &row : this->pixels_)  // Tessera does not draw again what has not changed for it
+    std::memmove(&row[this->start()], &row[from], (WIDTH - RAIL) * sizeof(row[0]));
+  this->dirty_(0, HEIGHT - 1);
 }
 
 void FbDisplay::draw_pixels_internal(int x_start, int y_start, int w, int h, const uint8_t *ptr,
@@ -105,7 +122,7 @@ void FbDisplay::draw_pixels_internal(int x_start, int y_start, int w, int h, con
     return;
   }
   const int stride = x_offset + w + x_pad;
-  const int left = std::max(x_start, 0), right = std::min(x_start + w, WIDTH - RAIL), strip = this->turned() ? 0 : RAIL;
+  const int left = std::max(x_start, 0), right = std::min(x_start + w, WIDTH - RAIL), strip = this->start();
   const int top = std::max(y_start, 0), bottom = std::min(y_start + h, HEIGHT);
   if (left >= right || top >= bottom)
     return;
@@ -155,7 +172,7 @@ void FbDisplay::draw_pixel_at(int x, int y, Color color) {
   }
   if (x < 0 || y < 0 || x >= WIDTH - RAIL || y >= HEIGHT)
     return;
-  this->pixels_[y][(this->turned() ? 0 : RAIL) + x] = display::ColorUtil::color_to_565(color);
+  this->pixels_[y][this->start() + x] = display::ColorUtil::color_to_565(color);
   this->dirty_(y, y);
 }
 
@@ -195,6 +212,10 @@ void EvdevTouch::set_raw_correction(float xx, float xy, float xc, float yx, floa
   std::memcpy(this->c_, c, sizeof(c));
 }
 
+float EvdevTouch::beside_() const {
+  return (FbDisplay::RAIL - static_cast<const FbDisplay *>(this->display_)->start()) * this->per_pixel_();
+}
+
 void EvdevTouch::update_touches() {
   if (panel_slept.exchange(false))  // the driver does not say that a finger went up while the panel slept
     this->down_ = false;
@@ -220,15 +241,13 @@ void EvdevTouch::update_touches() {
     return;
   }
   if (this->down_ || this->tapped_) {
-    const float x = this->x_, y = this->y_;
+    const float beside = this->beside_(), x = this->x_ + beside, y = this->y_;
     const auto fit = [](float v) { return static_cast<int16_t>(std::lround(std::min(std::max(v, 0.0f), 4095.0f))); };
-    float at_x = this->c_[0] * x + this->c_[1] * y + this->c_[2];
+    const float at_x = this->c_[0] * x + this->c_[1] * y + this->c_[2];
     const float at_y = this->c_[3] * x + this->c_[4] * y + this->c_[5];
     // Readings of the panel as board/aircard770s.yaml has them: Tessera's part starts at x_raw_min_, the rail before it.
-    const float per_pixel = (this->x_raw_max_ - this->x_raw_min_) / static_cast<float>(WIDTH - FbDisplay::RAIL);
-    auto *screen = static_cast<FbDisplay *>(this->display_);
-    const float rail = FbDisplay::RAIL * per_pixel;
-    const bool in_rail = screen->turned() ? at_x > this->x_raw_max_ - rail : at_x < this->x_raw_min_;
+    const auto *screen = static_cast<FbDisplay *>(this->display_);
+    const bool in_rail = screen->rail_shown() && (screen->turned() ? at_x > this->x_raw_max_ : at_x < this->x_raw_min_);
     if (!this->landed_)  // where a finger lands decides for as long as it stays
       this->on_rail_ = in_rail;
     this->landed_ = true;
@@ -236,8 +255,6 @@ void EvdevTouch::update_touches() {
       const int row = static_cast<int>((at_y - this->y_raw_min_) * HEIGHT / (this->y_raw_max_ - this->y_raw_min_));
       finger_row = std::min(std::max(screen->turned() ? HEIGHT - 1 - row : row, 0), HEIGHT - 1);
     } else {
-      if (screen->turned())
-        at_x += rail;
       this->add_raw_touch_position_(0, fit(at_x), fit(at_y));
     }
   }
